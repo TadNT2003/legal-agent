@@ -2,7 +2,7 @@
 
 **Status: proposal, not yet implemented.** This is a design, not a plan with assigned
 work — it exists so the next person doesn't have to re-derive the reasoning behind it.
-Builds directly on `docs/plan/congbao-source-evaluation.md` (source-level reconnaissance)
+Builds directly on `docs/proposal/congbao-source-evaluation.md` (source-level reconnaissance)
 and `sandbox/congbao-evaluation/REPORT.md` (200-document pdf-inspector viability
 evaluation). Read those first for the evidence this proposal is built on; this doc
 covers the full three-source pipeline shape, the reasoning behind it, and the concrete
@@ -17,8 +17,7 @@ real, documented history of missing content and duplicated Khoản/Điều (see 
 note" below), so this design gives it an error-triggered fallback into the same raw-
 document pipeline congbao and vanban always need. That shared pipeline is what would
 replace `document-text-extractor.ts`'s `DOCUMENT_TEXT_EXTRACTOR` port (currently
-`NullDocumentTextExtractor`, a placeholder returning `{ fullText: null, extractionMethod:
-null }`) — one pipeline, three entry points, since the difference between sources turns
+`NullDocumentTextExtractor`, a placeholder returning `{ fullText: null, extractionMethod: null }`) — one pipeline, three entry points, since the difference between sources turns
 out to be *trigger rate and cost profile*, not *shape* (see "Expected cost asymmetry").
 
 ## The full pipeline
@@ -65,7 +64,7 @@ citation number
                                     +-- no --> report scrape failure (terminal)
 ```
 
-This matches the fallback hierarchy `docs/plan/congbao-source-evaluation.md` already
+This matches the fallback hierarchy `docs/proposal/congbao-source-evaluation.md` already
 argued for (vbpl.vn primary, congbao first fallback, vanban last resort) and adds a
 fourth entry point into the same shared pipeline: vbpl.vn's own text, when it's bad
 enough to distrust.
@@ -119,14 +118,12 @@ and which of vbpl.vn's two outcomes produced the content.
 
 `pdf_inspector`'s simpler `process_pdf()` API — the one `sandbox/congbao-evaluation`'s
 Eval-02 harness used — only exposes `has_table`/`has_encoding_issues` at the whole-document
-level. The package also ships `extract_pages_markdown(path, pages=None) ->
-PagesExtractionResult`, which is page-indexed throughout: `pages: list[PageMarkdown]`
+level. The package also ships `extract_pages_markdown(path, pages=None) -> PagesExtractionResult`, which is page-indexed throughout: `pages: list[PageMarkdown]`
 (each with its own `needs_ocr`/`ocr_reason`), `pages_with_tables: list[int]`,
 `pages_needing_ocr`, `ocr_reasons_by_page`. Building against this instead means a
 95-page document with one bad page sends *one page* to VLM, not all 95 — the entire
 cost-asymmetry argument in `sandbox/congbao-evaluation/REPORT.md`'s Verdict depends on
-this being page-granular, not document-granular. There's also a cheap `classify_pdf(path)
--> PdfClassification` (fast detection only, no text extraction, but does return
+this being page-granular, not document-granular. There's also a cheap `classify_pdf(path) -> PdfClassification` (fast detection only, no text extraction, but does return
 `pdf_type` and `pages_needing_ocr`) worth considering as an even earlier pre-classifier,
 if per-page classification cost turns out to matter at real scale.
 
@@ -157,7 +154,6 @@ Those give very different fallback-trigger rates and very different load on Stag
    own documentation of `VbplClientService` (which does 3 page loads — full text,
    thuộc-tính, lược-đồ — no mention of a downloadable-attachment concept). Needs
    confirming before this branch is buildable at all.
-
 2. **"Split into pages" doesn't apply natively to `.docx`/`.doc`/`.rtf`.** PDF pages are
    real (fixed layout). Word documents reflow — pages only exist once rendered at a fixed
    size/font, which normally means converting to PDF first to get real page boundaries.
@@ -165,14 +161,12 @@ Those give very different fallback-trigger rates and very different load on Stag
    whole-document unit downstream, tables detected via the format's own structure —
    e.g. python-docx can enumerate `.docx` tables directly, no page concept needed), or is
    there an implied DOCX-to-PDF conversion step before splitting that isn't drawn?
-
 3. **How is "digital .pdf" vs. "scan .pdf" actually decided, and by what?** If it's
    `pdf_inspector`'s own per-page `needs_ocr` classification, that means pdf-inspector
    has to run *first* to make the routing decision — worth drawing as one sequential
    step rather than two parallel branches. `classify_pdf`/`detect_pdf` (see above) are
    candidates for that first pass specifically because they're cheaper than full
    markdown extraction.
-
 4. **Two separate `document_node` parsers — permanent, or meant to converge later?**
    `document-node.parser.ts` already carries a lot of generic infrastructure that has
    nothing to do with vbpl.vn specifically (`dedupeOrdinal`, `GROUP_MARKER_PATTERN`, the
@@ -182,7 +176,6 @@ Those give very different fallback-trigger rates and very different load on Stag
    pre-normalization (clean each source's own quirks before one shared parser) instead
    of two full parsers — unless the two input shapes are different enough that this
    genuinely doesn't work, which hasn't been established either way yet.
-
 5. **How much of vanban's corpus is RTF-only, with no PDF/DOC alternative?** If some
    vanban documents are only ever available as RTF, "not supported" becomes a permanent,
    silent corpus gap rather than a minor format-coverage note. Worth knowing the scale
@@ -220,8 +213,7 @@ wiring.
 
 `pdf_inspector`'s `has_encoding_issues` is whole-document-only and was directly confirmed
 unreliable during Eval-02 (checked against 3 flagged documents, found clean in all 3; the
-real corruption found wasn't flagged by it at all). `sandbox/congbao-evaluation/scripts/
-analyze_eval02.py` has a working detection approach (scan for U+FFFD, bare `(cid:N)`
+real corruption found wasn't flagged by it at all). `sandbox/congbao-evaluation/scripts/ analyze_eval02.py` has a working detection approach (scan for U+FFFD, bare `(cid:N)`
 references, stray Latin-1 Supplement characters outside the small legitimate
 Vietnamese-letter set) but it currently runs post-hoc over whole-document markdown, once,
 after the fact — not per-page, not as an importable function. Turning it into a per-page
@@ -242,8 +234,7 @@ lossy per open question 5 above).
 
 ### Running headers need stripping before concatenation, source-specific pattern
 
-Every congbao PDF page carries an injected running header (`"CÔNG BÁO/Số 631 +
-632/Ngày 30-6-2014"` — confirmed present on every sampled page across all 200
+Every congbao PDF page carries an injected running header (`"CÔNG BÁO/Số 631 + 632/Ngày 30-6-2014"` — confirmed present on every sampled page across all 200
 Eval-01/02 documents). Concatenating pages raw scatters this string through the middle
 of continuous Điều/Khoản/Điểm text, which `document-node.parser.ts` was built against
 vbpl.vn's *clean*, page-concept-free text and has no reason to expect. This needs an
@@ -253,8 +244,7 @@ or may not exist at all if vanban's scans don't carry the same congbao-branded h
 
 ### MD-to-plain-text needs to handle embedded raw HTML, not just Markdown syntax
 
-Directly observed in real pdf-inspector output: `*(Kèm theo Thông tư số 79/2022/TT-BQP
-ngày 04 tháng 11 năm 2022* <u>của Bộ trưởng Bộ Quốc phòng)</u>` — literal `<u>` tags
+Directly observed in real pdf-inspector output: `*(Kèm theo Thông tư số 79/2022/TT-BQP ngày 04 tháng 11 năm 2022* <u>của Bộ trưởng Bộ Quốc phòng)</u>` — literal `<u>` tags
 inline in the markdown, not just `#`/`**`/`*` syntax. A stripper that only handles
 Markdown syntax will leave these in. `pdf_inspector.extract_text(path) -> str` is a
 genuine plain-text extractor with neither — worth evaluating as the source for
