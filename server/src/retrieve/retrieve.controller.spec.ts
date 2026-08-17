@@ -136,9 +136,7 @@ describe('RetrieveController', () => {
     });
 
     it('returns 200 with no filters', async () => {
-      await request(app.getHttpServer())
-        .get('/retrieve')
-        .expect(200);
+      await request(app.getHttpServer()).get('/retrieve').expect(200);
 
       expect(mockService.search).toHaveBeenCalled();
     });
@@ -214,9 +212,7 @@ describe('RetrieveController', () => {
     });
 
     it('returns 400 when documentId is missing', async () => {
-      await request(app.getHttpServer())
-        .get('/retrieve/nodes')
-        .expect(400);
+      await request(app.getHttpServer()).get('/retrieve/nodes').expect(400);
     });
   });
 

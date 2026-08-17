@@ -2,8 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 
 export class JobSubmittedResponseDto {
   @ApiProperty({
-    description:
-      'BullMQ job id — pass to GET /jobs/:jobId to poll status.',
+    description: 'BullMQ job id — pass to GET /jobs/:jobId to poll status.',
     example: '1',
   })
   jobId: string;
