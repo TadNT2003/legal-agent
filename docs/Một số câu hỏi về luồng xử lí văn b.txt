@@ -1,0 +1,96 @@
+Một số câu hỏi về luồng xử lí văn bản:
+
+1. Xử lí bên trong
+a) Phân loại trang có bảng hoặc cần OCR như thế nào?
+Trả lời: Sử dụng classifier của `pdf-inspector` dành cho OCR. Bảng thì cần một cái custom build. Kết hợp kết quả cả 2 lại
+
+b) Tiêu chí reject văn bản hiện tại như thế nào?
+Trả lời: Bao gồm:
+	- Có con dấu che phần nội dung, ngoại trừ trường hợp con dấu ở phần người kí cuối văn bản
+	- Cấu trúc lạ, không theo convention thông thường với Điều, như 263/2025/QH15
+	- Định dạng RTF không hỗ trơ
+
+c) Log các văn bản reject như thế nào?
+Trả lời: Bao gồm nhưng không giới hạn:
+	- Số hiệu văn bản
+	- Tên văn bản
+	- Lí do từ chối
+
+d) Prompt cho text extract từ VLM như thế nào?
+Trả lời: Bao gồm nhưng không giới hạn:
+	- Chỉ dẫn cụ thể cho việc đánh định dạng HTML cho bảng
+	- Giữ nguyên việc xuống dòng giữa các đoạn văn bản
+	- Tuy nhiên, không được xuống dòng vì wrap text trong 1 đoạn
+
+e) Chuẩn hóa dữ liệu text ra sao?
+Trả lời: tương tự như prompt của VLM:
+	- Đảm bảo có cách dòng giữa các đoạn văn bản
+	- Không có cách dòng vì wrap line trong đoạn
+	- Định dạng văn bản phải là HTML
+	- Strip toàn bộ các loại định dạng khác (MD hay HTML ngoài table)
+	- Strip header lặp lại theo trang của congbao.chinhphu.vn (số Công báo/ngày phát hành) - xem mục 2d)
+
+f) Các lỗi hiện tại từ xử lí VLM là gì?
+Trả lời: Phát hiện qua các đợt test (DOCLING_VLM_REPORT.md, sandbox/extract-tool-resilience):
+	- VLM cloud (Gemini) tự chặn (content filter) các trang có quốc hiệu/trích dẫn văn bản nhà nước, âm thầm trả về rỗng thay vì báo lỗi → phải dùng VLM local
+	- Model reasoning sinh "thinking token" ẩn, tốn token và có thể bị cắt giữa chừng nếu không set reasoning_effort: "none"
+	- Tắt reasoning làm giảm chất lượng convert bảng phức tạp (rơi về LaTeX thay vì bảng HTML) nếu prompt không chỉ rõ định dạng bảng cần dùng cho từng loại (bảng thường vs bảng có ô gộp)
+	- docling's export_to_markdown() có bug với ô gộp (rowspan/colspan) - phải dùng export_to_html() thay thế
+	- Header 2 cột (quốc hiệu bên trái, tiêu ngữ bên phải) bị ghép dính thành 1 dòng nếu không chỉ dẫn đọc top-to-bottom từng cột
+	- Số trang bị dính vào đầu dòng Điều kế tiếp khi nội dung trải qua ranh giới trang (VD: "2 Điều 2. Điều chỉnh...")
+	- Hallucination số hiệu văn bản khi con dấu che chữ (VD: 128/2020/QH14 bị đọc nhầm thành 118 hoặc 113/2020/QH14)
+	- Lỗi transcribe ra từ đúng chính tả nhưng sai nghĩa, vẫn đủ dấu nên không bị phát hiện bởi check mật độ dấu (VD thực tế trên 128/2020/QH14: "tinh giản biên chế" → "tính giãn biên chế"; "dầu thô" → "đầu thô")
+	- Tỉ lệ lỗi cứng (timeout cổng 300s) ~6% (3/50) trên trang có bảng dày đặc, không hoàn toàn deterministic (cùng 1 văn bản có thể fail lần này, qua lần sau lại chạy được)
+
+2. Xử lí bên ngoài
+a) Routing đến xử lí văn bản như thế nào?
+Trả lời: Gồm các hướng sau:
+	- Quyết định từ việc đánh dấu nội dung text từ vbpl có đúng hay có bảng không
+	- Cào congbao.chinhphu.vn
+	- Cào vanban.chinhphu.vn
+
+b) Parser cho `document_node` xử lí như thế nào?
+Trả lời: Từ regrex, lấy ra các phần, chương, mục, tiểu mục, điều, khoản, điểm. Lấy luôn cả tiêu đề và phần nội dung của nó. Nội dung có thể bao gồm cả bảng (định dạng HTML). Phụ lục được đánh dấu trên cùng mức độ với Điều nếu tồn tại, và ko có nút con nào.
+
+c) Các edge case gì cho việc parser xử lí?
+Trả lời: Ngoài trường hợp trích dẫn trong ngoặc kép mang theo số thứ tự của văn bản gốc (đã xử lý - đè lên bằng dedupeOrdinal, không cố dựng lại đúng cây lồng nhau), còn có:
+	- Điều không có dấu câu chuẩn sau số ("Điều 1", "Điều 1:", "Điều 1 <tiêu đề>") - văn bản sửa đổi cũ (1997-2014) không đồng nhất
+	- Khoản dùng dấu gạch ngang thay vì dấu chấm ("2- Những người...") ở văn bản trước 1990
+	- Dữ liệu bảng bị làm phẳng thành text, số ở đầu dòng ("1.1.1 [tab] Đất trồng...") bị đọc nhầm thành Khoản - nhận diện qua kí tự tab hoặc phần còn lại sau số chỉ toàn chữ số/dấu chấm phẩy
+	- Phụ lục không tự xưng là "Phụ lục" (VD: QCVN/TCVN, "Biểu số", "Mẫu số")
+	- Khối chữ ký không mở đầu bằng "Nơi nhận:"/"TM./KT."/"THAY MẶT" mà vào thẳng chức danh người ký (VD: "CHỦ TỊCH QUỐC HỘI" rồi tới tên) - nếu không nhận diện được, cả khối chữ ký lẫn mọi bảng phụ lục phía sau bị gộp lầm vào Khoản cuối cùng
+	- Nhóm đề mục không chuẩn (A./B./C. hoặc I./II./III.) gộp nhiều danh sách con có số trùng nhau mà parser không có khái niệm cấp này - danh sách con thứ 2 trở đi bị đụng số với danh sách đầu
+	- Chú thích "Điều khoản được sửa đổi, bổ sung"/"được bãi bỏ" đặt sai vị trí do văn bản gốc linearize không đúng thứ tự, gây đụng số với Khoản thật
+	- Cặp thứ tự d)/đ) bị lỗi số hoá riêng trên vbpl.vn (2 điểm d), hoặc thiếu hẳn đ))
+	- Biến thể Unicode NFD/NFC cho cùng 1 kí tự có dấu
+	- Header Phụ lục bị lặp lại nhiều lần trong text đã cào
+	- ĐÃ SỬA (phát hiện qua VLM, 107/2016/QH13): câu trích dẫn chéo bị xuống dòng đúng ngay tại "Điều N" (VD "...theo khoản 1 Điều 5 và khoản 1" xuống dòng "Điều 6 của Luật này.") - dòng thứ 2 bị đọc nhầm là một Điều 6 trùng lặp vì pattern chỉ neo vào đầu dòng, không phân biệt được với đầu câu. Sửa tại prompt VLM (gộp lại chỗ xuống dòng do wrap trong 1 câu/đoạn), không sửa trong parser - đã re-test lại 107/2016/QH13, khôi phục đủ 22 Điều (trước đó chỉ 6)
+	- MỚI, LỘ RA SAU KHI SỬA CASE TRÊN, ĐÃ SỬA: tiêu đề phụ lục biểu thuế của 107/2016/QH13 ("BIỂU THUẾ XUẤT KHẨU", "BIỂU THUẾ NHẬP KHẨU ƯU ĐÃI") không khớp "Phụ lục" hay bất kỳ từ vựng có sẵn nào (Biểu số/Biểu mẫu/QCVN/TCVN) - trước khi sửa case xuống dòng ở trên, bug đó che mất case này (parser chưa từng chạy tới khối chữ ký/phụ lục thật); sau khi sửa, khối chữ ký nhận đúng nhưng phụ lục không mở lại được, rơi rụng toàn bộ ~61.000 kí tự bảng thuế - đã thêm "Biểu thuế" vào ANNEX_RESTART_PATTERN, re-test lại đã khôi phục đủ
+	- MỚI (263/2025/QH15): văn bản có nội dung chính nằm thẳng dưới "QUYẾT NGHỊ:" dạng số trần (1., 2., 2.1., 2.2., ...), không có Điều bao ngoài - vì Khoản chỉ được nhận diện khi đã có Điều/Khoản/Điểm đang mở, toàn bộ ~295 dòng nội dung bị rơi rụng âm thầm, không có exception, không có tín hiệu gì ngoài cây kết quả có 0 node Điều. Đây chính là tiêu chí "cấu trúc lạ" ở mục 3a) - chưa sửa trong parser, xử lý bằng cách reject
+	- Backstop cuối cùng cho mọi trường hợp trên: dedupeOrdinal thêm hậu tố khi 2 node cùng cấp trùng ordinal, đảm bảo path không đụng nhau nhưng không sửa được hình dạng cây hay nội dung bị gộp lầm
+	- Chi tiết đầy đủ, có ví dụ và số dòng cụ thể: docs/monitoring/document-node-parser-edge-cases.vi.md
+
+d) Nguồn congbao/vanban có điểm gì khác khi dùng chung 1 parser với vbpl?
+Trả lời:
+	- vanban.chinhphu.vn: không bao giờ có document_reference (không có tab Lược đồ quan hệ như vbpl/congbao) - đây là giới hạn vĩnh viễn, không phải chưa làm
+	- congbao.chinhphu.vn: mỗi trang PDF có header lặp lại theo số Công báo/ngày phát hành - strip sau khi transcribe, tại node "Chuẩn hóa dữ liệu dạng text" (mục 1e), không xử lý bằng prompt VLM như số trang
+	- Cả 2 nguồn đều không có field "Tình trạng hiệu lực" trực tiếp như vbpl - congbao suy luận được một phần qua số lượng quan hệ "bị thay thế/bãi bỏ/hủy bỏ", vanban thì không có tín hiệu nào
+
+3. Câu hỏi/khoảng trống còn lại chưa giải quyết
+
+a) Tiêu chí "cấu trúc lạ" (mục 1b) hiện chỉ có 1 ví dụ cụ thể (263/2025/QH15), chưa có cách phát hiện tự động rõ ràng. Đề xuất, dựa trên 2 case thật đã gặp: kiểm tra (i) văn bản loại thường có Điều (Luật, Nghị quyết, Nghị định...) nhưng cây kết quả có 0 node Điều; và (ii) bất kỳ node nào có textContent chứa 1 dòng khớp với chính pattern nhận diện "Điều N" (dấu hiệu 1 Điều thật đã bị nuốt vào làm text thường của node khác, như trường hợp 107/2016/QH13)
+Trả lời: Bất kì văn bản quy phạm pháp luật nào cũng phải có ít nhất 1 Điều. Đây là bắt buộc. Trong trường hợp mà một văn bản mà parser cho ra ko có thì tự động thuộc về tiêu chí "cấu trúc lạ" và reject kết quả này lưu vào DB
+
+b) Tiêu chí "error" (lỗi cứng - pipeline chưa chạy xong được, như timeout cổng, lỗi mạng) khác với "reject" (đã chạy xong nhưng không tin được kết quả) chưa được định nghĩa riêng ở mục 1b/1c - hiện 2 mục đó chỉ nói về reject
+Trả lời: Error bao gồm timeout khi xử lí và network error
+
+c) Định dạng và vị trí lưu file log (mục 1c) chưa chốt: JSON array (dễ đọc nhưng phải đọc-sửa-ghi lại toàn bộ mỗi lần thêm) hay JSON Lines/.jsonl (ghi thêm 1 dòng mỗi lần, an toàn hơn nếu pipeline bị crash giữa chừng)? Đề xuất vị trí: thư mục `log/` ở gốc dự án (project-scope, không nằm trong `server/`)
+Trả lời: OK, chấp nhận JSON lines
+
+d) Định dạng RTF không hỗ trợ (mục 1b) nên tính là "reject" (hàm ý có đánh giá chất lượng nhưng không đạt) hay một trạng thái riêng "skip" (biết trước sẽ không xử lý được, không cần đánh giá)?
+Trả lời: Reject luôn
+
+e) Kế hoạch cào lại (rescrape) toàn bộ corpus hiện có trong Postgres: dữ liệu cũ (từ pipeline trước) bị ghi đè trực tiếp theo citation_id, hay giữ song song/versioning riêng cho đến khi verify xong chất lượng pipeline mới?
+Trả lời: Hiện tại giữ song song
+
+--- Cả 5 câu trên đã có câu trả lời. Điểm còn lại (header lặp lại của congbao.chinhphu.vn, trong câu trả lời mục 2d) đã chốt: strip sau khi transcribe tại node "Chuẩn hóa dữ liệu dạng text" (mục 1e), không qua prompt VLM. Không còn điểm nào ghi "chưa chốt" trong file này.
