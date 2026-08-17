@@ -160,8 +160,20 @@ const PHU_LUC_PATTERN = /^(Phụ\s+lục)\s*([IVXLCDM]*)\b[.:]?\s*(.*)$/iu;
 // matches, but "QCVN 01:2026/BXD do Viện Quy hoạch..." (a self-citation
 // inside the annex's own running prose, confirmed appearing repeatedly in
 // real QCVN body text) does not.
+//
+// docs/monitoring/document-node-parser-edge-cases.md #15: a third annex
+// shape, found only after fixing #13's VLM line-wrap bug on 107/2016/QH13
+// unmasked it — the tariff-schedule appendix titles this Luật actually
+// uses ("BIỂU THUẾ XUẤT KHẨU", "BIỂU THUẾ NHẬP KHẨU ƯU ĐÃI", ...) matched
+// none of the existing alternatives (not "Phụ lục", not "Biểu số/mẫu" —
+// "Biểu thuế" is a different word), so the real signature block correctly
+// engaged footer-suppression but nothing ever re-opened it, and the whole
+// ~61K-char tariff table was silently dropped. `.{0,40}` (same
+// generic-trailing-text idiom as TABLE_HEADER_PATTERN below) rather than
+// the code-suffix shape used for QCVN/TCVN/Biểu số, since these are full
+// Vietnamese title phrases ("... ƯU ĐÃI ĐẶC BIỆT"), not alphanumeric codes.
 const ANNEX_RESTART_PATTERN =
-  /^(?:CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM|(?:Biểu\s+(?:số|mẫu)|Mẫu\s+số|QCVN|TCVN)\s*[\dA-ZĐ][\dA-ZĐ.:/-]*)\s*$/iu;
+  /^(?:CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM|(?:Biểu\s+(?:số|mẫu)|Mẫu\s+số|QCVN|TCVN)\s*[\dA-ZĐ][\dA-ZĐ.:/-]*|Biểu\s+thuế\s*.{0,40})\s*$/iu;
 
 // Điều 71 khoản 2 h-k, Nghị định 78/2025/NĐ-CP (chữ ký/dấu/nơi nhận) —
 // database-design.md §1a: this administrative/signature block has no
