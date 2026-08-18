@@ -94,3 +94,41 @@ e) Kế hoạch cào lại (rescrape) toàn bộ corpus hiện có trong Postgre
 Trả lời: Hiện tại giữ song song
 
 --- Cả 5 câu trên đã có câu trả lời. Điểm còn lại (header lặp lại của congbao.chinhphu.vn, trong câu trả lời mục 2d) đã chốt: strip sau khi transcribe tại node "Chuẩn hóa dữ liệu dạng text" (mục 1e), không qua prompt VLM. Không còn điểm nào ghi "chưa chốt" trong file này.
+
+4. Rà soát thiết kế lần 2 (toàn bộ pipeline cào + pipeline xử lý văn bản)
+
+a) Tool cho .doc (textract) và .docx (markitdown) chưa có đánh giá/bằng chứng nào cho .doc, và markitdown thì đánh giá thật (60 văn bản .docx thật) lại cho thấy 97% văn bản gộp hết nội dung vào 1 table cell duy nhất, không tách được Điều/Khoản
+Trả lời: Cả 2 định dạng sẽ cần 1 đợt đánh giá riêng sau. Pipeline được thiết kế tool-agnostic - chỉ cần đánh giá, chọn tool phù hợp rồi swap vào, không ảnh hưởng luồng thiết kế
+
+b) Path "không cần OCR" dựa vào chỉ báo có bảng/is_complex_layout của pdf-inspector, nhưng đánh giá thật (100 văn bản) cho thấy 31% văn bản "sạch" bị pdf-inspector đọc sai thành bảng giả (chẻ chữ giữa từ), và is_complex_layout có phản ví dụ xác nhận, không phải cổng chặn đáng tin cậy
+Trả lời: Đúng là có 1 custom logic gate riêng, đứng cạnh chỉ báo của pdf-inspector, sẽ tinh vi hơn is_complex_layout
+
+c) "Cấu trúc lạ" (mục 3a, zero Điều) chưa thấy có chỗ đứng cụ thể trong 2 diagram - không rõ được kiểm tra ở bước nào trước khi ghi Postgres
+Trả lời: Đã được wire vào bản diagram mới nhất - bản Claude review là bản cũ trong bộ nhớ, không phải bản mới nhất
+
+d) "Cấu trúc lạ" (zero Điều) có phải là 1 điều kiện kích hoạt fallback vbpl → Stage B không (giống "có bảng"/"lỗi dữ liệu")? Nếu có thì lãng phí, vì Stage B không sửa được 1 văn bản thật sự không có Điều
+Trả lời: Không, "zero Điều" không kích hoạt fallback vbpl → Stage B. Nó chỉ kích hoạt gate kiểm tra ngay trước khi index vào Postgres. Văn bản đó đơn giản là không được index, và được log lại
+
+e) Con dấu che nội dung phát hiện trên 1 trang - reject nguyên cả văn bản, hay chỉ loại trang đó?
+Trả lời: Có, 1 trang bất kỳ có con dấu che (ngoại trừ con dấu ở phần người ký cuối văn bản) sẽ reject toàn bộ document node processing của văn bản đó. All-or-nothing, vì văn bản pháp luật cần đầy đủ, toàn vẹn
+
+f) Cơ chế chống hallucination số hiệu văn bản chỉ dựa hoàn toàn vào seal detector - có cần thêm 1 bước kiểm tra độc lập (so khớp số hiệu tự trích dẫn trong văn bản với số hiệu đã tìm) làm lớp phòng thủ thứ 2 không?
+Trả lời: Không cần. Vấn đề citation mismatch là hệ quả phụ của con dấu che trên bản scan. Các phần rõ ràng khác của văn bản không gặp vấn đề này
+
+g) Cơ chế reject/error log mới (JSON Lines) có cần hợp nhất với cơ chế skippedReason trùng citation đã có sẵn trong upsertDocument (document.repository.ts) không?
+Trả lời: Reject do trùng citation nằm ở bước validation đầu tiên, ngay sau khi scraper endpoint nhận số hiệu văn bản (target citation) - trước cả bước cào dữ liệu. Đây là bước khác, sớm hơn nhiều so với reject/error log của document processing (áp dụng sau khi đã xử lý xong nội dung), nên không cần hợp nhất
+
+h) Retry 3 lần cho lỗi docling VLM không có backoff/delay - trang bảng dày đặc timeout 1 lần nhiều khả năng sẽ timeout lại ngay
+Trả lời: Giữ nguyên như hiện tại. Chỉnh backoff là mối quan tâm ở giai đoạn implementation, không phải bây giờ
+
+i) Model VLM tự host (SDS-AI/softdream qua Bifrost gateway) dùng trong đánh giá - có phải lựa chọn cuối cùng cho production không?
+Trả lời: Đúng, model này được xác nhận dùng cho production
+
+j) File gốc tải về để xử lý Stage B (download original) lưu ở đâu - dùng lại `laws/` (workflow A) hay chỗ khác?
+Trả lời: Không dùng lại `laws/`. Văn bản gốc tải về nằm ở 1 thư mục `temp/` mới, cấp cao nhất của dự án (ngang hàng `laws/`, `docs/`, `server/`). Theo convention của `laws/`: mỗi văn bản và toàn bộ file liên quan nằm chung 1 folder đặt tên theo văn bản đó - nhưng không chia theo tier (không có 14 thư mục cấp 1 như `laws/`), chỉ có 1 folder phẳng cho mỗi văn bản
+
+k) Tiêu chí "Lỗi dữ liệu" quyết định fallback vbpl → Stage B (mục "Lỗi dữ liệu text của vbpl HOẶC có bảng" trong diagram tổng) là gì, ngoài "có bảng" (đã rõ) và "duplicate Điều/Khoản" (đã biết)? Đây vốn là câu hỏi bỏ ngỏ ngay từ proposal gốc (docs/proposal/congbao-vanban-document-processing-pipeline.md, mục "Grounding note"), chưa từng chốt: 3 phương án từng nêu là (i) bất kỳ lần nào `dedupeOrdinal` backstop kích hoạt (rộng), (ii) `fullText` rỗng/null (hẹp hơn), (iii) `fullText` "ngắn bất thường so với độ dài kỳ vọng" (chưa từng cụ thể hóa)
+Trả lời: Chốt dùng 2 tiêu chí (i) và (ii):
+	1. Duplicate Điều/Khoản (dedupeOrdinal backstop kích hoạt) - NHƯNG loại trừ trường hợp trích dẫn trong ngoặc kép mang số thứ tự của văn bản gốc (mục 2c, §7/§12c) vì đây là hành vi đúng thiết kế, không phải lỗi dữ liệu
+	2. `fullText` rỗng/null - không có tab "Nội dung" trên vbpl.vn, chỉ có "Văn bản gốc" dạng scan (đã có sẵn trong schema: `document.rawSource.fullText === null` kèm `original_document_urls` có giá trị, không cần logic phát hiện mới)
+	Không dùng phương án (iii) ("ngắn bất thường so với độ dài kỳ vọng"). Cả 2 tiêu chí trên có thể thay đổi trong giai đoạn implementation, đây là quyết định thiết kế ban đầu, không phải cuối cùng
