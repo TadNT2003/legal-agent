@@ -3,6 +3,9 @@
 # Legistration files
 laws/
 
+# Stage A cascade fallback-download scratch space (server/temp/)
+temp/
+
 # Local files
 .playwright-mcp/
 .vscode/
@@ -10,4 +13,5 @@ laws/
 
 # Logs
 *.log
+log/*.jsonl
 docs/legal-document-catalog.json
