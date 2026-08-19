@@ -20,6 +20,7 @@ import { crawlConfig } from './crawl/crawl.config';
 import { jobQueueConfig } from './job-queue/job-queue.config';
 import { OpenSearchModule } from './opensearch/opensearch.module';
 import { opensearchProjectorConfig } from './opensearch/opensearch.config';
+import { pipelineLogConfig } from './pipeline-log/pipeline-log.config';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { opensearchProjectorConfig } from './opensearch/opensearch.config';
         crawlConfig,
         jobQueueConfig,
         opensearchProjectorConfig,
+        pipelineLogConfig,
       ],
       validationSchema: envValidationSchema,
       validationOptions: {

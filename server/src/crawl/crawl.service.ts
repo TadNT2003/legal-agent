@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
 import { parseVbplPage, parseVbplSearchPage } from './vbpl.parser';
@@ -8,7 +9,11 @@ import type {
   VbplSearchResultItem,
 } from './vbpl-document.interface';
 import { DocumentRepository } from '../persistence/document.repository';
-import { DocumentNodeRepository } from '../persistence/document-node.repository';
+import {
+  DocumentNodeRepository,
+  NodeSyncRejectedError,
+} from '../persistence/document-node.repository';
+import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 import type { SearchSyncDocumentsDto } from './dto/search-sync-documents.dto';
 
 export interface SyncDocumentResult {
@@ -93,6 +98,7 @@ export class CrawlService {
     private readonly client: VbplClientService,
     private readonly repo: DocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
+    private readonly pipelineLog: PipelineLogService,
   ) {}
 
   async syncDocument(url: string): Promise<SyncDocumentResult> {
@@ -115,45 +121,88 @@ export class CrawlService {
       };
     }
 
-    const { documentId, changed, skippedReason } =
-      await this.repo.upsertDocument(parsed);
-    if (!documentId) {
-      this.logger.warn(`Skipping ${url} — ${skippedReason}`);
-      return {
-        documentId: null,
-        changed: false,
-        skippedReason,
-        healedReferences: 0,
-      };
-    }
+    const runId = randomUUID();
+    try {
+      // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
+      // on reject — see document-node.repository.ts's syncNodes and
+      // docs/plan/stage-a-implementation-plan.md decision 1 — so the whole
+      // upsertDocument -> upsertRelations -> extractTextReferences ->
+      // syncNodes sequence runs as one transaction, with syncNodes' own
+      // repository swapped to the same tx via withTx.
+      return await this.repo.getDb().transaction(async (tx) => {
+        const repo = this.repo.withTx(tx);
+        const nodeRepo = this.nodeRepo.withTx(tx);
 
-    await this.repo.upsertRelations(documentId, parsed);
-    try {
-      await this.repo.extractTextReferences(documentId, parsed);
+        const { documentId, changed, skippedReason } =
+          await repo.upsertDocument(parsed);
+        if (!documentId) {
+          this.logger.warn(`Skipping ${url} — ${skippedReason}`);
+          return {
+            documentId: null,
+            changed: false,
+            skippedReason,
+            healedReferences: 0,
+          };
+        }
+
+        await repo.upsertRelations(documentId, parsed);
+        try {
+          await repo.extractTextReferences(documentId, parsed);
+        } catch (err) {
+          this.logger.warn(
+            `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        try {
+          const syncResult = await nodeRepo.syncNodes(
+            documentId,
+            parsed,
+            changed,
+          );
+          if (syncResult.outcome === 'rejected') {
+            throw new NodeSyncRejectedError(syncResult.reason);
+          }
+        } catch (err) {
+          if (err instanceof NodeSyncRejectedError) throw err;
+          // A malformed body shouldn't roll back the already-successful
+          // document upsert — same per-document resilience as syncAll's
+          // try/catch below, just scoped to the node-tree step.
+          this.logger.warn(
+            `Failed to build document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        // Dangling references are no longer healed per document here (was
+        // an O(n²)-ish full dangling-refs scan on every single sync) —
+        // batch operations (syncDocumentsBatch/updateDocumentsBatch/
+        // syncAll/searchAndSyncDocuments) heal once at the end instead. A
+        // single-doc sync via this path leaves any newly-resolvable
+        // references dangling until the next batch job or a manual
+        // PATCH /sync/refs/all call — see the scrape/backfill runbook in
+        // CLAUDE.md, which now calls this out explicitly for passes driven
+        // by individual POST /crawl/url calls.
+        return { documentId, changed, healedReferences: 0 };
+      });
     } catch (err) {
-      this.logger.warn(
-        `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (err instanceof NodeSyncRejectedError) {
+        this.logger.warn(`Rejected ${url} — ${err.reason}`);
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'gate3',
+          outcome: 'rejected',
+          reason: err.reason,
+          runId,
+        });
+        return {
+          documentId: null,
+          changed: false,
+          skippedReason: err.reason,
+          healedReferences: 0,
+        };
+      }
+      throw err;
     }
-    try {
-      await this.nodeRepo.syncNodes(documentId, parsed, changed);
-    } catch (err) {
-      // A malformed body shouldn't roll back the already-successful
-      // document upsert — same per-document resilience as syncAll's
-      // try/catch below, just scoped to the node-tree step.
-      this.logger.warn(
-        `Failed to build document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // Dangling references are no longer healed per document here (was an
-    // O(n²)-ish full dangling-refs scan on every single sync) — batch
-    // operations (syncDocumentsBatch/updateDocumentsBatch/syncAll/
-    // searchAndSyncDocuments) heal once at the end instead. A single-doc sync
-    // via this path leaves any newly-resolvable references dangling until
-    // the next batch job or a manual PATCH /sync/refs/all call —
-    // see the scrape/backfill runbook in CLAUDE.md, which now calls this out
-    // explicitly for passes driven by individual POST /crawl/url calls.
-    return { documentId, changed, healedReferences: 0 };
   }
 
   /**
@@ -184,55 +233,94 @@ export class CrawlService {
       };
     }
 
-    const result = await this.repo.updateDocument(parsed, force);
-
-    if (result.notFound) {
-      this.logger.warn(
-        `Update failed: no document found for citation "${result.citationId}" (URL: ${url})`,
-      );
-      return {
-        message: `No document found in the index matching citation "${result.citationId}". Sync it first via POST /crawl/url.`,
-        citationId: result.citationId,
-        url,
-      };
-    }
-
-    if (result.unchanged) {
-      this.logger.debug(
-        `Update skipped: document "${result.citationId}" unchanged (same content_version).`,
-      );
-      return {
-        documentId: result.documentId,
-        citationId: result.citationId,
-        changed: false,
-        healedReferences: 0,
-      };
-    }
-
-    await this.repo.upsertRelations(result.documentId, parsed);
+    const runId = randomUUID();
     try {
-      await this.repo.extractTextReferences(result.documentId, parsed);
+      // Same transactional treatment as syncDocument above, and for the
+      // same reason: a Gate 3 reject on a re-sync must leave the existing
+      // row exactly as it was, not overwritten with new-but-structurally-
+      // invalid metadata.
+      return await this.repo.getDb().transaction(async (tx) => {
+        const repo = this.repo.withTx(tx);
+        const nodeRepo = this.nodeRepo.withTx(tx);
+
+        const result = await repo.updateDocument(parsed, force);
+
+        if (result.notFound) {
+          this.logger.warn(
+            `Update failed: no document found for citation "${result.citationId}" (URL: ${url})`,
+          );
+          return {
+            message: `No document found in the index matching citation "${result.citationId}". Sync it first via POST /crawl/url.`,
+            citationId: result.citationId,
+            url,
+          };
+        }
+
+        if (result.unchanged) {
+          this.logger.debug(
+            `Update skipped: document "${result.citationId}" unchanged (same content_version).`,
+          );
+          return {
+            documentId: result.documentId,
+            citationId: result.citationId,
+            changed: false,
+            healedReferences: 0,
+          };
+        }
+
+        await repo.upsertRelations(result.documentId, parsed);
+        try {
+          await repo.extractTextReferences(result.documentId, parsed);
+        } catch (err) {
+          this.logger.warn(
+            `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        try {
+          const syncResult = await nodeRepo.syncNodes(
+            result.documentId,
+            parsed,
+            true,
+          );
+          if (syncResult.outcome === 'rejected') {
+            throw new NodeSyncRejectedError(syncResult.reason);
+          }
+        } catch (err) {
+          if (err instanceof NodeSyncRejectedError) throw err;
+          this.logger.warn(
+            `Failed to update document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        // See syncDocument's comment above: no longer healed per document —
+        // batch operations heal once at the end, individual-URL passes need a
+        // manual PATCH /sync/refs/all (see CLAUDE.md's runbook).
+        return {
+          documentId: result.documentId,
+          citationId: result.citationId,
+          changed: true,
+          healedReferences: 0,
+        };
+      });
     } catch (err) {
-      this.logger.warn(
-        `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (err instanceof NodeSyncRejectedError) {
+        this.logger.warn(`Rejected update ${url} — ${err.reason}`);
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'gate3',
+          outcome: 'rejected',
+          reason: err.reason,
+          runId,
+        });
+        return {
+          message: `Rejected: ${err.reason}`,
+          citationId: parsed.attributes.citation,
+          url,
+        };
+      }
+      throw err;
     }
-    try {
-      await this.nodeRepo.syncNodes(result.documentId, parsed, true);
-    } catch (err) {
-      this.logger.warn(
-        `Failed to update document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // See syncDocument's comment above: no longer healed per document —
-    // batch operations heal once at the end, individual-URL passes need a
-    // manual PATCH /sync/refs/all (see CLAUDE.md's runbook).
-    return {
-      documentId: result.documentId,
-      citationId: result.citationId,
-      changed: true,
-      healedReferences: 0,
-    };
   }
 
   /**

@@ -50,4 +50,7 @@ export const envValidationSchema = Joi.object({
   REDIS_HOST: Joi.string().default('localhost'),
   REDIS_PORT: Joi.number().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
+
+  // --- Stage A pipeline event log (server/src/pipeline-log/) ---
+  PIPELINE_LOG_DIR: Joi.string().default('../log'),
 });

@@ -1,4 +1,8 @@
-import { parseDocumentBody, romanToArabic } from './document-node.parser';
+import {
+  countDieuNodes,
+  parseDocumentBody,
+  romanToArabic,
+} from './document-node.parser';
 
 describe('romanToArabic', () => {
   it.each([
@@ -1308,5 +1312,62 @@ describe('parseDocumentBody', () => {
         'Đoạn văn trước bảng.\n</table>',
       );
     });
+  });
+});
+
+describe('countDieuNodes', () => {
+  it('returns 0 for an empty tree', () => {
+    expect(countDieuNodes([])).toBe(0);
+  });
+
+  it('counts root-level Điều nodes', () => {
+    const fullText = ['Điều 1. Test', '1. Nội dung.', 'Điều 2. Test 2'].join(
+      '\n',
+    );
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(2);
+  });
+
+  it('counts Điều nodes nested under Chương/Phần', () => {
+    const fullText = [
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      'Điều 2. Test 2',
+      'CHƯƠNG II. Điều khoản thi hành',
+      'Điều 3. Test 3',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(3);
+  });
+
+  it('returns 0 for a tree with real structure but no Điều at all — the Gate 3 "cấu trúc lạ" case (263/2025/QH15)', () => {
+    // Mirrors document-node-parser-edge-cases.md #14: a resolution body
+    // whose numbered items never open an Điều/Khoản/Điểm container, so
+    // KHOAN_PATTERN never matches and the lines fall through unattached —
+    // only the trailing Phụ lục actually parses into a real node.
+    const fullText = [
+      'QUYẾT NGHỊ:',
+      '1. Quốc hội ghi nhận, đánh giá cao nỗ lực của Chính phủ.',
+      '2.1. Lĩnh vực tài chính',
+      'PHỤ LỤC',
+      'Danh mục kèm theo',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(0);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(true);
+  });
+
+  it('counts Điều nodes anywhere in the tree, not just direct roots', () => {
+    const fullText = [
+      'PHẦN I',
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      '1. Khoản một.',
+      'a) Điểm a.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(roots).toHaveLength(1);
+    expect(roots[0].nodeType).toBe('phan');
+    expect(countDieuNodes(roots)).toBe(1);
   });
 });

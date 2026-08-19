@@ -54,6 +54,7 @@ describe('CrawlService', () => {
   let mockClient: jest.Mocked<any>;
   let mockRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
+  let mockPipelineLog: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -69,14 +70,35 @@ describe('CrawlService', () => {
       upsertDocument: jest.fn(),
       upsertRelations: jest.fn(),
       updateDocument: jest.fn(),
+      extractTextReferences: jest.fn().mockResolvedValue(undefined),
       healDanglingReferences: jest.fn(),
       searchLocalDocuments: jest.fn(),
+      getDb: jest.fn(),
+      withTx: jest.fn(),
     };
+    // withTx returns the same mock — the transaction wrapper's `tx`-bound
+    // repo is indistinguishable from the pool-bound one for these tests,
+    // which only assert on what got called with what.
+    mockRepo.withTx.mockReturnValue(mockRepo);
+    mockRepo.getDb.mockReturnValue({
+      transaction: jest.fn((cb: (tx: unknown) => unknown) => cb({})),
+    });
     mockNodeRepo = {
-      syncNodes: jest.fn(),
+      syncNodes: jest
+        .fn()
+        .mockResolvedValue({ outcome: 'synced', nodeCount: 1 }),
+      withTx: jest.fn(),
     };
+    mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
+    mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
 
-    service = new CrawlService(mockSitemap, mockClient, mockRepo, mockNodeRepo);
+    service = new CrawlService(
+      mockSitemap,
+      mockClient,
+      mockRepo,
+      mockNodeRepo,
+      mockPipelineLog,
+    );
   });
 
   describe('syncDocument', () => {
@@ -184,6 +206,42 @@ describe('CrawlService', () => {
       expect(result.healedReferences).toBe(0);
       expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
     });
+
+    it('rejects (Gate 3) and reports skippedReason when the tree has zero Điều nodes, logging one pipeline event', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+      mockNodeRepo.syncNodes.mockResolvedValue({
+        outcome: 'rejected',
+        reason:
+          'cấu trúc lạ: 0 Điều node found after parsing the document body',
+      });
+
+      const result = await service.syncDocument('https://vbpl.vn/doc/123');
+
+      expect(result.documentId).toBeNull();
+      expect(result.changed).toBe(false);
+      expect(result.skippedReason).toBe(
+        'cấu trúc lạ: 0 Điều node found after parsing the document body',
+      );
+      expect(mockPipelineLog.log).toHaveBeenCalledTimes(1);
+      expect(mockPipelineLog.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'gate3',
+          outcome: 'rejected',
+          reason:
+            'cấu trúc lạ: 0 Điều node found after parsing the document body',
+        }),
+      );
+    });
   });
 
   describe('updateDocumentByUrl', () => {
@@ -251,6 +309,36 @@ describe('CrawlService', () => {
         healedReferences: 0,
       });
       expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+    });
+
+    it('rejects (Gate 3) and reports it via the message/citationId error shape, leaving the existing row untouched', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.updateDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        citationId: '01/2025/QH15',
+        unchanged: false,
+      });
+      mockNodeRepo.syncNodes.mockResolvedValue({
+        outcome: 'rejected',
+        reason:
+          'cấu trúc lạ: 0 Điều node found after parsing the document body',
+      });
+
+      const result = await service.updateDocumentByUrl(
+        'https://vbpl.vn/doc/123',
+      );
+
+      expect('message' in result).toBe(true);
+      expect((result as { citationId: string }).citationId).toBe(
+        '01/2025/QH15',
+      );
+      expect(mockPipelineLog.log).toHaveBeenCalledTimes(1);
+      expect(mockPipelineLog.log).toHaveBeenCalledWith(
+        expect.objectContaining({ stage: 'gate3', outcome: 'rejected' }),
+      );
     });
   });
 

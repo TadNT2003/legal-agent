@@ -155,6 +155,17 @@ export class DocumentRepository {
     return this.db;
   }
 
+  /**
+   * Returns a new repository instance bound to `tx` instead of the pooled
+   * `db` — every method below reads `this.db`, so this is the whole
+   * mechanism for making them participate in a caller's transaction (see
+   * crawl.service.ts's syncDocument). No method needs its own `tx` parameter
+   * threaded through as a result.
+   */
+  withTx(tx: DrizzleDb): DocumentRepository {
+    return new DocumentRepository(tx);
+  }
+
   async findDocumentIdByCitation(citation: string): Promise<string | null> {
     const row = await this.db.query.document.findFirst({
       where: eq(document.citationId, citation),

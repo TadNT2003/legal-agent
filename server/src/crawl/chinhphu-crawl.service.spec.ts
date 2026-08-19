@@ -34,19 +34,36 @@ describe('ChinhPhuCrawlService', () => {
   let mockTextExtractor: jest.Mocked<any>;
   let mockRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
+  let mockPipelineLog: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockClient = { fetchDocumentPage: jest.fn() };
     mockTextExtractor = { extractText: jest.fn() };
-    mockRepo = { upsertDocument: jest.fn() };
-    mockNodeRepo = { syncNodes: jest.fn() };
+    mockRepo = {
+      upsertDocument: jest.fn(),
+      getDb: jest.fn(),
+      withTx: jest.fn(),
+    };
+    mockRepo.withTx.mockReturnValue(mockRepo);
+    mockRepo.getDb.mockReturnValue({
+      transaction: jest.fn((cb: (tx: unknown) => unknown) => cb({})),
+    });
+    mockNodeRepo = {
+      syncNodes: jest
+        .fn()
+        .mockResolvedValue({ outcome: 'synced', nodeCount: 1 }),
+      withTx: jest.fn(),
+    };
+    mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
+    mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
 
     service = new ChinhPhuCrawlService(
       mockClient,
       mockTextExtractor,
       mockRepo,
       mockNodeRepo,
+      mockPipelineLog,
     );
   });
 
@@ -153,5 +170,40 @@ describe('ChinhPhuCrawlService', () => {
 
     expect(result.documentId).toBe('doc-1');
     expect(result.hasFullText).toBe(true);
+  });
+
+  it('rejects (Gate 3) and reports skippedReason when the tree has zero Điều nodes, logging one pipeline event', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+    mockTextExtractor.extractText.mockResolvedValue({
+      fullText: 'nội dung không có Điều nào cả',
+      extractionMethod: 'docling-vlm',
+    });
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+    mockNodeRepo.syncNodes.mockResolvedValue({
+      outcome: 'rejected',
+      reason: 'cấu trúc lạ: 0 Điều node found after parsing the document body',
+    });
+
+    const result = await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+    );
+
+    expect(result.documentId).toBeNull();
+    expect(result.changed).toBe(false);
+    expect(result.skippedReason).toBe(
+      'cấu trúc lạ: 0 Điều node found after parsing the document body',
+    );
+    expect(mockPipelineLog.log).toHaveBeenCalledTimes(1);
+    expect(mockPipelineLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'vanban.chinhphu.vn',
+        stage: 'gate3',
+        outcome: 'rejected',
+      }),
+    );
   });
 });

@@ -25,6 +25,7 @@ import {
 import { crawlConfig } from './crawl.config';
 import { JobQueueService } from '../job-queue/job-queue.service';
 import { JobWorkerService } from '../job-queue/job-worker';
+import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 
 describe('CrawlModule', () => {
   let moduleRef: TestingModule;
@@ -52,6 +53,16 @@ describe('CrawlModule', () => {
         maxTier: 9,
         requestDelayMs: 0,
         headless: true,
+      })
+      // PipelineLogService's own onModuleInit() would mkdir a real log/
+      // dir — not what this module-wiring test is about, so it's replaced
+      // with a plain mock the same way VbplClientService/VbplSitemapService/
+      // JobQueueService/JobWorkerService are above. This also sidesteps ever
+      // needing to resolve pipelineLogConfig.KEY for real.
+      .overrideProvider(PipelineLogService)
+      .useValue({
+        log: jest.fn().mockResolvedValue(undefined),
+        onModuleInit: jest.fn().mockResolvedValue(undefined),
       })
       .overrideProvider(VbplClientService)
       .useValue({

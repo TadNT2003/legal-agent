@@ -482,6 +482,26 @@ function resolveHeading(
   return [next.trim(), 1];
 }
 
+/**
+ * Recursive count of `dieu` nodes anywhere in the tree (any depth, not just
+ * root) — Gate 3's ("cấu trúc lạ") own building block, see
+ * document-node.repository.ts's syncNodes and
+ * docs/proposal/scraping-pipeline-stage-a-design.md. Any Vietnamese QPPL
+ * document must have at least one Điều; a real document whose parsed tree
+ * has zero means the parser silently failed to recognize the document's
+ * structure (confirmed live on 263/2025/QH15 — see
+ * docs/monitoring/document-node-parser-edge-cases.md #14), not that the
+ * document legitimately has none.
+ */
+export function countDieuNodes(tree: ParsedDocumentNode[]): number {
+  let count = 0;
+  for (const node of tree) {
+    if (node.nodeType === 'dieu') count += 1;
+    count += countDieuNodes(node.children);
+  }
+  return count;
+}
+
 export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // §16 (docs/monitoring/law-index-flagged-documents.md): some documents'
   // scraped fullText is Unicode NFD (combining marks decomposed, e.g. "ề" =

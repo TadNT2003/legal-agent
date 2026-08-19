@@ -5,6 +5,7 @@ import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.rep
 import { DbModule } from '../persistence/db.module';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
 import { DocumentRepository } from '../persistence/document.repository';
+import { PipelineLogModule } from '../pipeline-log/pipeline-log.module';
 import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
 import { CrawlController } from './crawl.controller';
@@ -56,7 +57,7 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
  * genuine two-way dependency (see job-queue.module.ts's own comment).
  */
 @Module({
-  imports: [DbModule, forwardRef(() => JobQueueModule)],
+  imports: [DbModule, PipelineLogModule, forwardRef(() => JobQueueModule)],
   controllers: [CrawlController],
   providers: [
     VbplClientService,

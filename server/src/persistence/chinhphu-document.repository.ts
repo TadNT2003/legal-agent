@@ -55,6 +55,15 @@ export class ChinhPhuDocumentRepository {
     private readonly documentRepo: DocumentRepository,
   ) {}
 
+  getDb(): DrizzleDb {
+    return this.db;
+  }
+
+  /** See DocumentRepository.withTx's own doc comment — same mechanism, and rebinds documentRepo (resolveOrCreateIssuingBody) to the same tx too. */
+  withTx(tx: DrizzleDb): ChinhPhuDocumentRepository {
+    return new ChinhPhuDocumentRepository(tx, this.documentRepo.withTx(tx));
+  }
+
   /**
    * Upserts document metadata only — document_reference/document_node stay
    * this repository's caller's responsibility once fullText is available

@@ -228,6 +228,118 @@ describe('DocumentNodeRepository (SQLite integration)', () => {
         'not found',
       );
     });
+
+    it('returns { outcome: "synced", nodeCount } reporting an accurate total', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, effective_date, content_version, status, is_consolidated) VALUES ('doc-1', '01/2025/QH15', 'Test', 'Luật', 'ib-1', '2025-01-01', '2025-06-01', 'v1', 'con_hieu_luc', 0)`,
+      );
+
+      const parsed = makeParsedDoc(
+        'Điều 1. Test\n1. Khoản một.\nĐiều 2. Test 2',
+      );
+
+      const result = await repo.syncNodes('doc-1', parsed, true);
+
+      // 2 Điều nodes + 1 Khoản node under Điều 1 = 3.
+      expect(result).toEqual({ outcome: 'synced', nodeCount: 3 });
+    });
+
+    it('returns { outcome: "synced", nodeCount } for the unchanged/already-synced fast path too', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, effective_date, content_version, status, is_consolidated) VALUES ('doc-1', '01/2025/QH15', 'Test', 'Luật', 'ib-1', '2025-01-01', '2025-06-01', 'v1', 'con_hieu_luc', 0)`,
+      );
+      const parsed = makeParsedDoc('Điều 1. Test\nĐiều 2. Test 2');
+      await repo.syncNodes('doc-1', parsed, true);
+
+      const result = await repo.syncNodes('doc-1', parsed, false);
+
+      expect(result).toEqual({ outcome: 'synced', nodeCount: 2 });
+    });
+
+    it('returns { outcome: "empty" } and clears any existing nodes when fullText is null (no body text at all — not a Gate 3 reject)', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, effective_date, content_version, status, is_consolidated) VALUES ('doc-1', '01/2025/QH15', 'Test', 'Luật', 'ib-1', '2025-01-01', '2025-06-01', 'v1', 'con_hieu_luc', 0)`,
+      );
+
+      const result = await repo.syncNodes('doc-1', { fullText: null }, true);
+
+      expect(result).toEqual({ outcome: 'empty' });
+      const nodes = sqlite
+        .prepare(
+          'SELECT COUNT(*) as cnt FROM document_node WHERE document_id = ?',
+        )
+        .get('doc-1') as { cnt: number };
+      expect(nodes.cnt).toBe(0);
+    });
+
+    it('rejects (Gate 3, "cấu trúc lạ") and inserts zero document_node rows when the tree has real text but zero Điều nodes', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, effective_date, content_version, status, is_consolidated) VALUES ('doc-1', '263/2025/QH15', 'Test', 'Nghị quyết', 'ib-1', '2025-01-01', '2025-06-01', 'v1', 'con_hieu_luc', 0)`,
+      );
+
+      // Mirrors document-node-parser-edge-cases.md #14: a bare-numbered
+      // "QUYẾT NGHỊ:" body with no Điều/Khoản/Điểm wrapper anywhere.
+      const parsed = makeParsedDoc(
+        [
+          'QUYẾT NGHỊ:',
+          '1. Quốc hội ghi nhận, đánh giá cao nỗ lực của Chính phủ.',
+          '2.1. Lĩnh vực tài chính',
+        ].join('\n'),
+      );
+
+      const result = await repo.syncNodes('doc-1', parsed, true);
+
+      expect(result.outcome).toBe('rejected');
+      if (result.outcome === 'rejected') {
+        expect(result.reason).toContain('cấu trúc lạ');
+      }
+      const nodes = sqlite
+        .prepare(
+          'SELECT COUNT(*) as cnt FROM document_node WHERE document_id = ?',
+        )
+        .get('doc-1') as { cnt: number };
+      expect(nodes.cnt).toBe(0);
+    });
+
+    it('does not clear pre-existing nodes when a re-sync rejects — the reject-before-any-write guarantee this method itself provides', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, effective_date, content_version, status, is_consolidated) VALUES ('doc-1', '01/2025/QH15', 'Test', 'Luật', 'ib-1', '2025-01-01', '2025-06-01', 'v1', 'con_hieu_luc', 0)`,
+      );
+      const good = makeParsedDoc('Điều 1. Test');
+      await repo.syncNodes('doc-1', good, true);
+      const beforeCount = sqlite
+        .prepare(
+          'SELECT COUNT(*) as cnt FROM document_node WHERE document_id = ?',
+        )
+        .get('doc-1') as { cnt: number };
+      expect(beforeCount.cnt).toBeGreaterThan(0);
+
+      const bad = makeParsedDoc('QUYẾT NGHỊ:\n1. Không có Điều nào.');
+      const result = await repo.syncNodes('doc-1', bad, true);
+
+      expect(result.outcome).toBe('rejected');
+      const afterCount = sqlite
+        .prepare(
+          'SELECT COUNT(*) as cnt FROM document_node WHERE document_id = ?',
+        )
+        .get('doc-1') as { cnt: number };
+      expect(afterCount.cnt).toBe(beforeCount.cnt);
+    });
   });
 
   describe('fetchDocumentInfo', () => {
