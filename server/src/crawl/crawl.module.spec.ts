@@ -11,6 +11,9 @@ import {
 } from './document-text-extractor';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
+import { CongbaoClientService } from './congbao-client.service';
+import { CongbaoCrawlService } from './congbao-crawl.service';
+import { CongbaoDocumentRepository } from '../persistence/congbao-document.repository';
 import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.repository';
 import { DocumentRepository } from '../persistence/document.repository';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
@@ -76,6 +79,16 @@ describe('CrawlModule', () => {
       .overrideProvider(VbplSitemapService)
       .useValue({
         fetchTrungUongSitemapUrls: jest.fn().mockResolvedValue([]),
+      })
+      // Same treatment as VbplClientService above — a real headless-browser
+      // client, not what this module-wiring test is about.
+      .overrideProvider(CongbaoClientService)
+      .useValue({
+        fetchDocumentPage: jest.fn().mockResolvedValue({}),
+        assertTrustedDocumentUrl: jest
+          .fn()
+          .mockImplementation((url) => new URL(url)),
+        onModuleDestroy: jest.fn().mockResolvedValue(undefined),
       })
       // JobWorkerService's real onModuleInit() would construct a real BullMQ
       // Worker (needing a real Redis connection) — not what this module-
@@ -153,6 +166,18 @@ describe('CrawlModule', () => {
     const repo = moduleRef.get(ChinhPhuDocumentRepository);
     expect(repo).toBeDefined();
     expect(repo).toBeInstanceOf(ChinhPhuDocumentRepository);
+  });
+
+  it('provides CongbaoCrawlService', () => {
+    const service = moduleRef.get(CongbaoCrawlService);
+    expect(service).toBeDefined();
+    expect(service).toBeInstanceOf(CongbaoCrawlService);
+  });
+
+  it('provides CongbaoDocumentRepository', () => {
+    const repo = moduleRef.get(CongbaoDocumentRepository);
+    expect(repo).toBeDefined();
+    expect(repo).toBeInstanceOf(CongbaoDocumentRepository);
   });
 
   it('provides a NullDocumentTextExtractor by default', () => {

@@ -14,6 +14,7 @@ import { VbplClientService } from './vbpl-client.service';
 
 const MOCK_CONFIG = {
   vbplBaseUrl: 'https://vbpl.vn',
+  congbaoBaseUrl: 'https://congbao.chinhphu.vn',
   maxTier: 9,
   requestDelayMs: 100,
   headless: true,

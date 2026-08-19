@@ -42,6 +42,7 @@ export const envValidationSchema = Joi.object({
   LAWS_DOWNLOAD_DIR: Joi.string().default('../laws'),
 
   VBPL_BASE_URL: Joi.string().uri().default('https://vbpl.vn'),
+  CONGBAO_BASE_URL: Joi.string().uri().default('https://congbao.chinhphu.vn'),
   LAW_INDEX_MAX_TIER: Joi.number().min(1).max(14).default(9),
   LAW_INDEX_REQUEST_DELAY_MS: Joi.number().default(1000),
   LAW_INDEX_HEADLESS: Joi.boolean().default(true),

@@ -17,6 +17,7 @@ import type {
   ParsedVbplDocument,
   VbplChangeType,
   VbplReferenceType,
+  VbplRelation,
   VbplSearchFilters,
   VbplSearchResult,
 } from '../crawl/vbpl-document.interface';
@@ -107,6 +108,11 @@ function mapValidityStatus(
     );
   }
   return mapped;
+}
+
+/** Minimal shape upsertRelations actually needs — see that method's own doc comment. */
+export interface RelationSource {
+  relations: VbplRelation[];
 }
 
 export interface UpsertResult {
@@ -405,10 +411,18 @@ export class DocumentRepository {
    * null-source row, and rely on that document's own future scrape to
    * report the same edge from its outbound side. This keeps every inserted
    * row anchored to a real, known document on at least one side.
+   *
+   * Parameter widened from the concrete `ParsedVbplDocument` to this minimal
+   * structural interface (Phase 2 of docs/plan/stage-a-implementation-plan.md)
+   * — the method only ever reads `parsed.relations`, so any source's own
+   * parsed-document shape satisfies this as long as it already carries
+   * `VbplRelation[]` (congbao.parser.ts maps its own 11-category taxonomy
+   * onto the same shared reference/change-type vocabulary before calling
+   * this, rather than this method growing a second relation-writer).
    */
   async upsertRelations(
     thisDocumentId: string,
-    parsed: ParsedVbplDocument,
+    parsed: RelationSource,
   ): Promise<void> {
     for (const rel of parsed.relations) {
       if (rel.thisDocIsSource) {
