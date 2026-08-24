@@ -78,8 +78,15 @@ export class ChinhPhuDocumentRepository {
    * row, since (unlike vbpl.vn's validity-status field) this source has no
    * signal to decide which of two same-citation documents should win.
    */
+  /**
+   * `force` bypasses only the content-version no-op below (same narrow job
+   * as DocumentRepository.upsertDocument's own `force` — see its doc
+   * comment) — it never relaxes the citation-collision skip above, which is
+   * a correctness guard, not a caching optimization.
+   */
   async upsertDocument(
     parsed: ParsedChinhPhuDocument,
+    force = false,
   ): Promise<ChinhPhuUpsertResult> {
     const citation = parsed.attributes.citation;
     const contentVersion = computeChinhPhuContentVersion(parsed);
@@ -101,7 +108,7 @@ export class ChinhPhuDocumentRepository {
       }
     }
 
-    if (existing && existing.contentVersion === contentVersion) {
+    if (!force && existing && existing.contentVersion === contentVersion) {
       return { documentId: existing.id, changed: false };
     }
 

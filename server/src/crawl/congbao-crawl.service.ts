@@ -8,6 +8,7 @@ import {
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 import { CongbaoClientService } from './congbao-client.service';
+import { CongbaoDiscoveryService } from './congbao-discovery.service';
 import { parseCongbaoDocument } from './congbao.parser';
 
 export interface SyncCongbaoDocumentResult {
@@ -45,12 +46,17 @@ export class CongbaoCrawlService {
     private readonly documentRepo: DocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
+    private readonly discovery: CongbaoDiscoveryService,
   ) {}
 
-  async syncDocument(url: string): Promise<SyncCongbaoDocumentResult> {
+  /** See crawl.service.ts's syncDocument for why `force`/`runId` are optional — same reasoning, added for the citation cascade. */
+  async syncDocument(
+    url: string,
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<SyncCongbaoDocumentResult> {
     const raw = await this.client.fetchDocumentPage(url);
     const parsed = parseCongbaoDocument(raw);
-    const runId = randomUUID();
 
     try {
       return await this.repo.getDb().transaction(async (tx) => {
@@ -59,7 +65,7 @@ export class CongbaoCrawlService {
         const nodeRepo = this.nodeRepo.withTx(tx);
 
         const { documentId, changed, skippedReason } =
-          await repo.upsertDocument(parsed);
+          await repo.upsertDocument(parsed, force);
         if (!documentId) {
           this.logger.warn(`Skipping ${url} — ${skippedReason}`);
           return {
@@ -118,5 +124,27 @@ export class CongbaoCrawlService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Resolves a bare citation to a congbao.chinhphu.vn URL via
+   * CongbaoDiscoveryService's binary search, then syncs it — the congbao
+   * leg of DocumentSyncCascadeService.syncByCitation (tried between vbpl.vn
+   * and vanban.chinhphu.vn).
+   */
+  async syncDocumentByCitation(
+    input: { citation: string; issuingYear?: string },
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<
+    { found: true; result: SyncCongbaoDocumentResult } | { found: false }
+  > {
+    const url = await this.discovery.resolveCitationUrl(
+      input.citation,
+      input.issuingYear ? Number(input.issuingYear) : undefined,
+    );
+    if (!url) return { found: false };
+    const result = await this.syncDocument(url, force, runId);
+    return { found: true, result };
   }
 }

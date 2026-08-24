@@ -101,7 +101,21 @@ export class CrawlService {
     private readonly pipelineLog: PipelineLogService,
   ) {}
 
-  async syncDocument(url: string): Promise<SyncDocumentResult> {
+  /**
+   * `force`/`runId` are optional, added for the citation cascade
+   * (document-sync-cascade.service.ts) — a direct caller of this method
+   * (e.g. today's existing `syncDocumentsBatch`/`syncAll`) gets identical
+   * behavior to before by omitting them. `force` bypasses only
+   * upsertDocument's content-version no-op, same as `updateDocumentByUrl`
+   * already does; `runId` lets a caller correlate this call's pipeline-log
+   * lines with other log lines from the same higher-level attempt (see
+   * pipeline-event.interface.ts's own doc comment).
+   */
+  async syncDocument(
+    url: string,
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<SyncDocumentResult> {
     const raw = await this.client.fetchDocument(url);
     const parsed = parseVbplPage(raw);
 
@@ -121,7 +135,6 @@ export class CrawlService {
       };
     }
 
-    const runId = randomUUID();
     try {
       // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
       // on reject — see document-node.repository.ts's syncNodes and
@@ -134,7 +147,7 @@ export class CrawlService {
         const nodeRepo = this.nodeRepo.withTx(tx);
 
         const { documentId, changed, skippedReason } =
-          await repo.upsertDocument(parsed);
+          await repo.upsertDocument(parsed, force);
         if (!documentId) {
           this.logger.warn(`Skipping ${url} — ${skippedReason}`);
           return {
@@ -481,6 +494,43 @@ export class CrawlService {
   async searchDocuments(filters: VbplSearchFilters): Promise<VbplSearchResult> {
     const raw = await this.client.searchDocuments(filters);
     return parseVbplSearchPage(raw);
+  }
+
+  /**
+   * Resolves a bare citation to a vbpl.vn URL via the "Số hiệu" search scope
+   * (which already narrows to number-based lookup), then syncs it —
+   * the vbpl.vn leg of DocumentSyncCascadeService.syncByCitation.
+   *
+   * vbpl.vn's search response has a confirmed mojibake bug corrupting
+   * citation/title/issuingBody diacritics (see CLAUDE.md's law-index
+   * runbook) — so this never string-compares the returned `citation` field
+   * against the input; since `so-hieu` already scopes the search, the
+   * first result is treated as the match.
+   */
+  async syncDocumentByCitation(
+    input: { citation: string; issuingYear?: string; issuingBody?: string },
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<{ found: true; result: SyncDocumentResult } | { found: false }> {
+    const searchResult = await this.searchDocuments({
+      keyword: input.citation,
+      searchScope: 'so-hieu',
+      issuingBodies: input.issuingBody ? [input.issuingBody] : undefined,
+      issuedFrom: input.issuingYear ? `01/01/${input.issuingYear}` : undefined,
+      issuedTo: input.issuingYear ? `31/12/${input.issuingYear}` : undefined,
+    });
+    if (searchResult.items.length === 0) return { found: false };
+    if (searchResult.items.length > 1) {
+      this.logger.warn(
+        `vbpl.vn "so-hieu" search for "${input.citation}" returned ${searchResult.items.length} matches — using the first (see vbpl.vn's confirmed search-response mojibake bug).`,
+      );
+    }
+    const result = await this.syncDocument(
+      searchResult.items[0].sourceUrl,
+      force,
+      runId,
+    );
+    return { found: true, result };
   }
 
   /**

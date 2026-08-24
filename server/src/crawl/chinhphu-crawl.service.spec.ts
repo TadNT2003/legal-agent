@@ -35,6 +35,7 @@ describe('ChinhPhuCrawlService', () => {
   let mockRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
+  let mockChinhPhuSearch: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -57,6 +58,7 @@ describe('ChinhPhuCrawlService', () => {
     };
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
+    mockChinhPhuSearch = { search: jest.fn() };
 
     service = new ChinhPhuCrawlService(
       mockClient,
@@ -64,6 +66,7 @@ describe('ChinhPhuCrawlService', () => {
       mockRepo,
       mockNodeRepo,
       mockPipelineLog,
+      mockChinhPhuSearch,
     );
   });
 
@@ -205,5 +208,113 @@ describe('ChinhPhuCrawlService', () => {
         outcome: 'rejected',
       }),
     );
+  });
+
+  it('threads force through to repo.upsertDocument', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+    mockTextExtractor.extractText.mockResolvedValue({
+      fullText: null,
+      extractionMethod: null,
+    });
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+
+    await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+      true,
+    );
+
+    expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+      expect.anything(),
+      true,
+    );
+  });
+
+  describe('syncDocumentByCitation', () => {
+    it('does an exact citation match and syncs the match on a hit', async () => {
+      mockChinhPhuSearch.search.mockResolvedValue({
+        total: 1,
+        items: [
+          {
+            sourceUrl: 'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+            citation: '51/2024/QH15',
+            title: 'Luật Test',
+            issuedDate: '18/01/2024',
+          },
+        ],
+        issuingBodyUnresolved: false,
+      });
+      mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+      mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+      mockTextExtractor.extractText.mockResolvedValue({
+        fullText: null,
+        extractionMethod: null,
+      });
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '51/2024/QH15',
+      });
+
+      expect(mockChinhPhuSearch.search).toHaveBeenCalledWith(
+        expect.objectContaining({ keyword: '51/2024/QH15' }),
+      );
+      expect(mockClient.fetchDocumentPage).toHaveBeenCalledWith(
+        'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+      );
+      expect(result).toEqual({
+        found: true,
+        result: expect.objectContaining({ documentId: 'doc-1' }),
+      });
+    });
+
+    it('returns found: false when no item exactly matches the citation', async () => {
+      mockChinhPhuSearch.search.mockResolvedValue({
+        total: 1,
+        items: [
+          {
+            sourceUrl: 'https://vanban.chinhphu.vn/?pageid=1&docid=2',
+            citation: 'some other citation',
+            title: 'Unrelated',
+            issuedDate: null,
+          },
+        ],
+        issuingBodyUnresolved: false,
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '51/2024/QH15',
+      });
+
+      expect(result).toEqual({ found: false });
+      expect(mockClient.fetchDocumentPage).not.toHaveBeenCalled();
+    });
+
+    it('filters out matches with a null sourceUrl', async () => {
+      mockChinhPhuSearch.search.mockResolvedValue({
+        total: 1,
+        items: [
+          {
+            sourceUrl: null,
+            citation: '51/2024/QH15',
+            title: 'Luật Test',
+            issuedDate: null,
+          },
+        ],
+        issuingBodyUnresolved: false,
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '51/2024/QH15',
+      });
+
+      expect(result).toEqual({ found: false });
+    });
   });
 });

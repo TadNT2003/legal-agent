@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigModule } from '@nestjs/config';
 import { CrawlModule } from './crawl.module';
 import { CrawlService } from './crawl.service';
 import { CrawlController } from './crawl.controller';
@@ -13,6 +14,9 @@ import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
 import { CongbaoClientService } from './congbao-client.service';
 import { CongbaoCrawlService } from './congbao-crawl.service';
+import { CongbaoDiscoveryService } from './congbao-discovery.service';
+import { CongbaoListingClientService } from './congbao-listing-client.service';
+import { DocumentSyncCascadeService } from './document-sync-cascade.service';
 import { CongbaoDocumentRepository } from '../persistence/congbao-document.repository';
 import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.repository';
 import { DocumentRepository } from '../persistence/document.repository';
@@ -38,7 +42,19 @@ describe('CrawlModule', () => {
     createTables();
 
     moduleRef = await Test.createTestingModule({
-      imports: [CrawlModule],
+      // crawlConfig.KEY is requested only via @Inject() on VbplClientService/
+      // CongbaoClientService's own constructors — both are value-overridden
+      // below (never actually constructed), so before CongbaoListingClientService
+      // existed, Nest's DI container never discovered that token at all in
+      // this isolated (no real AppModule/ConfigModule) test tree, and
+      // .overrideProvider(crawlConfig.KEY) alone had nothing to attach to.
+      // Registering it via the real ConfigModule (isGlobal, same as
+      // app.module.ts) — rather than trying to fake the token via override —
+      // makes it genuinely resolvable everywhere, matching production.
+      imports: [
+        ConfigModule.forRoot({ load: [crawlConfig], isGlobal: true }),
+        CrawlModule,
+      ],
     })
       .overrideProvider(postgresConfig.KEY)
       .useValue({
@@ -50,13 +66,6 @@ describe('CrawlModule', () => {
       })
       .overrideProvider(DRIZZLE)
       .useValue(testDb)
-      .overrideProvider(crawlConfig.KEY)
-      .useValue({
-        vbplBaseUrl: 'https://vbpl.vn',
-        maxTier: 9,
-        requestDelayMs: 0,
-        headless: true,
-      })
       // PipelineLogService's own onModuleInit() would mkdir a real log/
       // dir — not what this module-wiring test is about, so it's replaced
       // with a plain mock the same way VbplClientService/VbplSitemapService/
@@ -178,6 +187,24 @@ describe('CrawlModule', () => {
     const repo = moduleRef.get(CongbaoDocumentRepository);
     expect(repo).toBeDefined();
     expect(repo).toBeInstanceOf(CongbaoDocumentRepository);
+  });
+
+  it('provides CongbaoListingClientService', () => {
+    const service = moduleRef.get(CongbaoListingClientService);
+    expect(service).toBeDefined();
+    expect(service).toBeInstanceOf(CongbaoListingClientService);
+  });
+
+  it('provides CongbaoDiscoveryService', () => {
+    const service = moduleRef.get(CongbaoDiscoveryService);
+    expect(service).toBeDefined();
+    expect(service).toBeInstanceOf(CongbaoDiscoveryService);
+  });
+
+  it('provides and exports DocumentSyncCascadeService', () => {
+    const service = moduleRef.get(DocumentSyncCascadeService);
+    expect(service).toBeDefined();
+    expect(service).toBeInstanceOf(DocumentSyncCascadeService);
   });
 
   it('provides a NullDocumentTextExtractor by default', () => {

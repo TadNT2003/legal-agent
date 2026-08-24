@@ -1,9 +1,11 @@
 import type { SearchSyncDocumentsDto } from '../crawl/dto/search-sync-documents.dto';
+import type { CascadeSyncDocumentDto } from '../crawl/dto/cascade-sync-document.dto';
 import type {
   BatchUpdateSummary,
   SearchAndSyncSummary,
   SyncSummary,
 } from '../crawl/crawl.service';
+import type { CascadeSyncBatchSummary } from '../crawl/document-sync-cascade.service';
 
 /**
  * Four distinct job types rather than a `force` flag distinguishing two of
@@ -14,7 +16,11 @@ import type {
  * unchanged", within the PUT/update-only path).
  */
 export type JobType =
-  'crawlAll' | 'crawlBatch' | 'crawlUpdateBatch' | 'searchAndSync';
+  | 'crawlAll'
+  | 'crawlBatch'
+  | 'crawlUpdateBatch'
+  | 'searchAndSync'
+  | 'cascadeSyncBatch';
 
 export interface CrawlAllJobPayload {
   type: 'crawlAll';
@@ -37,14 +43,23 @@ export interface SearchAndSyncJobPayload {
   filters: SearchSyncDocumentsDto;
 }
 
+export interface CascadeSyncBatchJobPayload {
+  type: 'cascadeSyncBatch';
+  citations: CascadeSyncDocumentDto[];
+}
+
 export type JobPayload =
   | CrawlAllJobPayload
   | CrawlBatchJobPayload
   | CrawlUpdateBatchJobPayload
-  | SearchAndSyncJobPayload;
+  | SearchAndSyncJobPayload
+  | CascadeSyncBatchJobPayload;
 
 export type JobRunResult =
-  SyncSummary | BatchUpdateSummary | SearchAndSyncSummary;
+  | SyncSummary
+  | BatchUpdateSummary
+  | SearchAndSyncSummary
+  | CascadeSyncBatchSummary;
 
 /**
  * Reported via BullMQ's job.updateProgress() as each document finishes (see

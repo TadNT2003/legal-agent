@@ -268,6 +268,14 @@ describe('CongbaoDocumentRepository (SQLite integration)', () => {
       expect(count.cnt).toBe(1);
     });
 
+    it('re-writes the row when force=true even though content_version is unchanged', async () => {
+      const first = await repo.upsertDocument(makeParsed());
+      const second = await repo.upsertDocument(makeParsed(), true);
+
+      expect(second.changed).toBe(true);
+      expect(second.documentId).toBe(first.documentId);
+    });
+
     it('throws when "Ngày ban hành" is unparseable', async () => {
       await expect(
         repo.upsertDocument(

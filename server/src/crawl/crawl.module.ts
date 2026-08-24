@@ -11,12 +11,15 @@ import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
 import { CongbaoClientService } from './congbao-client.service';
 import { CongbaoCrawlService } from './congbao-crawl.service';
+import { CongbaoDiscoveryService } from './congbao-discovery.service';
+import { CongbaoListingClientService } from './congbao-listing-client.service';
 import { CrawlController } from './crawl.controller';
 import { CrawlService } from './crawl.service';
 import {
   DOCUMENT_TEXT_EXTRACTOR,
   NullDocumentTextExtractor,
 } from './document-text-extractor';
+import { DocumentSyncCascadeService } from './document-sync-cascade.service';
 import { FallbackSearchService } from './fallback-search.service';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
@@ -62,11 +65,18 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
  * Also owns congbao.chinhphu.vn (Phase 2 of
  * docs/plan/stage-a-implementation-plan.md) — CongbaoClientService (a real
  * headless browser, same as vbpl.vn — see its own doc comment for why),
- * CongbaoCrawlService, and CongbaoDocumentRepository (persistence/), not yet
- * wired to any controller route (that's Phase 3's citation-cascade
- * endpoint). Reuses DocumentRepository.upsertRelations directly (widened to
- * a minimal RelationSource shape) instead of a third relation-writer, since
- * congbao — unlike vanban.chinhphu.vn — has a real, curated relations graph.
+ * CongbaoCrawlService, and CongbaoDocumentRepository (persistence/). Reuses
+ * DocumentRepository.upsertRelations directly (widened to a minimal
+ * RelationSource shape) instead of a third relation-writer, since congbao —
+ * unlike vanban.chinhphu.vn — has a real, curated relations graph.
+ * CongbaoListingClientService (plain fetch, no browser) +
+ * CongbaoDiscoveryService resolve a bare citation to a congbao URL via
+ * binary search over its category-listing pages (Phase 3) —
+ * DocumentSyncCascadeService composes all three sources'
+ * `syncDocumentByCitation` methods into the one citation-driven cascade
+ * `CrawlController`'s `POST /crawl/citation`/`POST /crawl/citation/batch`
+ * expose; the old per-source/per-URL/bulk routes are gone (see
+ * CrawlController's own doc comment).
  */
 @Module({
   imports: [DbModule, PipelineLogModule, forwardRef(() => JobQueueModule)],
@@ -84,9 +94,17 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
     CongbaoClientService,
     CongbaoDocumentRepository,
     CongbaoCrawlService,
+    CongbaoListingClientService,
+    CongbaoDiscoveryService,
+    DocumentSyncCascadeService,
     FallbackSearchService,
     { provide: DOCUMENT_TEXT_EXTRACTOR, useClass: NullDocumentTextExtractor },
   ],
-  exports: [VbplClientService, VbplSitemapService, CrawlService],
+  exports: [
+    VbplClientService,
+    VbplSitemapService,
+    CrawlService,
+    DocumentSyncCascadeService,
+  ],
 })
 export class CrawlModule {}

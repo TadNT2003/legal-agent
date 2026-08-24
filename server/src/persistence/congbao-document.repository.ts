@@ -81,8 +81,15 @@ export class CongbaoDocumentRepository {
     return new CongbaoDocumentRepository(tx, this.documentRepo.withTx(tx));
   }
 
+  /**
+   * `force` bypasses only the content-version no-op below (same narrow job
+   * as DocumentRepository.upsertDocument's own `force` — see its doc
+   * comment) — it never relaxes the citation-collision skip above, which is
+   * a correctness guard, not a caching optimization.
+   */
   async upsertDocument(
     parsed: ParsedCongbaoDocument,
+    force = false,
   ): Promise<CongbaoUpsertResult> {
     const citation = parsed.attributes.citation;
     const contentVersion = computeCongbaoContentVersion(parsed);
@@ -104,7 +111,7 @@ export class CongbaoDocumentRepository {
       }
     }
 
-    if (existing && existing.contentVersion === contentVersion) {
+    if (!force && existing && existing.contentVersion === contentVersion) {
       return { documentId: existing.id, changed: false };
     }
 

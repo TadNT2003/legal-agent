@@ -25,6 +25,7 @@ describe('CongbaoCrawlService', () => {
   let mockDocumentRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
+  let mockDiscovery: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -48,6 +49,7 @@ describe('CongbaoCrawlService', () => {
     };
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
+    mockDiscovery = { resolveCitationUrl: jest.fn() };
 
     service = new CongbaoCrawlService(
       mockClient,
@@ -55,6 +57,7 @@ describe('CongbaoCrawlService', () => {
       mockDocumentRepo,
       mockNodeRepo,
       mockPipelineLog,
+      mockDiscovery,
     );
   });
 
@@ -162,5 +165,64 @@ describe('CongbaoCrawlService', () => {
         outcome: 'rejected',
       }),
     );
+  });
+
+  it('threads force through to repo.upsertDocument', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue(makeRaw());
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+
+    await service.syncDocument(
+      'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+      true,
+    );
+
+    expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+      expect.anything(),
+      true,
+    );
+  });
+
+  describe('syncDocumentByCitation', () => {
+    it('resolves via CongbaoDiscoveryService and syncs the resolved URL on a hit', async () => {
+      mockDiscovery.resolveCitationUrl.mockResolvedValue(
+        'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+      );
+      mockClient.fetchDocumentPage.mockResolvedValue(makeRaw());
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '58/2014/NĐ-CP',
+        issuingYear: '2014',
+      });
+
+      expect(mockDiscovery.resolveCitationUrl).toHaveBeenCalledWith(
+        '58/2014/NĐ-CP',
+        2014,
+      );
+      expect(mockClient.fetchDocumentPage).toHaveBeenCalledWith(
+        'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+      );
+      expect(result).toEqual({
+        found: true,
+        result: expect.objectContaining({ documentId: 'doc-1' }),
+      });
+    });
+
+    it('returns found: false when discovery cannot resolve a URL', async () => {
+      mockDiscovery.resolveCitationUrl.mockResolvedValue(null);
+
+      const result = await service.syncDocumentByCitation({
+        citation: '58/2014/NĐ-CP',
+      });
+
+      expect(result).toEqual({ found: false });
+      expect(mockClient.fetchDocumentPage).not.toHaveBeenCalled();
+    });
   });
 });

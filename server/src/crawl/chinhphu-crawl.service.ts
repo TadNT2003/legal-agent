@@ -13,6 +13,7 @@ import {
   NodeSyncRejectedError,
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { ChinhPhuSearchService } from './chinhphu-search.service';
 import { parseChinhPhuDocument } from './chinhphu.parser';
 import {
   DOCUMENT_TEXT_EXTRACTOR,
@@ -47,9 +48,15 @@ export class ChinhPhuCrawlService {
     private readonly repo: ChinhPhuDocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
+    private readonly chinhPhuSearch: ChinhPhuSearchService,
   ) {}
 
-  async syncDocument(url: string): Promise<SyncChinhPhuDocumentResult> {
+  /** See crawl.service.ts's syncDocument for why `force`/`runId` are optional — same reasoning, added for the citation cascade. */
+  async syncDocument(
+    url: string,
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<SyncChinhPhuDocumentResult> {
     const html = await this.client.fetchDocumentPage(url);
     const raw = parseDocumentDetailPage(html, url);
     if (!raw) {
@@ -60,7 +67,6 @@ export class ChinhPhuCrawlService {
 
     const extracted = await this.textExtractor.extractText(raw.fileUrls);
     const parsed = parseChinhPhuDocument(raw, extracted);
-    const runId = randomUUID();
 
     try {
       // Same transactional treatment as crawl.service.ts's syncDocument —
@@ -70,7 +76,7 @@ export class ChinhPhuCrawlService {
         const nodeRepo = this.nodeRepo.withTx(tx);
 
         const { documentId, changed, skippedReason } =
-          await repo.upsertDocument(parsed);
+          await repo.upsertDocument(parsed, force);
         if (!documentId) {
           this.logger.warn(`Skipping ${url} — ${skippedReason}`);
           return {
@@ -125,5 +131,42 @@ export class ChinhPhuCrawlService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Resolves a bare citation to a vanban.chinhphu.vn URL via
+   * ChinhPhuSearchService's keyword search, then syncs it — the
+   * vanban.chinhphu.vn leg of DocumentSyncCascadeService.syncByCitation
+   * (last resort in the fallback order).
+   *
+   * Unlike vbpl.vn's search, this source's client is plain cheerio (not
+   * Playwright) with no known mojibake bug, so an exact `citation` string
+   * match is safe here — a keyword search can return multiple/loose
+   * matches, unlike vbpl.vn's number-scoped "so-hieu" search.
+   */
+  async syncDocumentByCitation(
+    input: { citation: string; issuingYear?: string; issuingBody?: string },
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<
+    { found: true; result: SyncChinhPhuDocumentResult } | { found: false }
+  > {
+    const searchResult = await this.chinhPhuSearch.search({
+      keyword: input.citation,
+      issuingBody: input.issuingBody,
+      issuedYear: input.issuingYear,
+    });
+    const matches = searchResult.items.filter(
+      (item): item is typeof item & { sourceUrl: string } =>
+        item.citation === input.citation && item.sourceUrl !== null,
+    );
+    if (matches.length === 0) return { found: false };
+    if (matches.length > 1) {
+      this.logger.warn(
+        `vanban.chinhphu.vn search for "${input.citation}" returned ${matches.length} exact matches — using the first.`,
+      );
+    }
+    const result = await this.syncDocument(matches[0].sourceUrl, force, runId);
+    return { found: true, result };
   }
 }

@@ -120,7 +120,7 @@ describe('CrawlService', () => {
         'https://vbpl.vn/doc/123',
       );
       expect(mockParseVbplPage).toHaveBeenCalledWith(raw);
-      expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed);
+      expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
       expect(mockRepo.upsertRelations).toHaveBeenCalledWith('doc-1', parsed);
       expect(mockNodeRepo.syncNodes).toHaveBeenCalledWith(
         'doc-1',
@@ -241,6 +241,36 @@ describe('CrawlService', () => {
             'cấu trúc lạ: 0 Điều node found after parsing the document body',
         }),
       );
+    });
+
+    it('threads force through to repo.upsertDocument', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      await service.syncDocument('https://vbpl.vn/doc/123', true);
+
+      expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, true);
+    });
+
+    it('defaults force to false when omitted', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      await service.syncDocument('https://vbpl.vn/doc/123');
+
+      expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
     });
   });
 
@@ -497,6 +527,112 @@ describe('CrawlService', () => {
       expect(mockClient.searchDocuments).toHaveBeenCalledWith(filters);
       expect(mockParseVbplSearchPage).toHaveBeenCalledWith(rawResponse);
       expect(res).toBe(result);
+    });
+  });
+
+  describe('syncDocumentByCitation', () => {
+    it('searches by "so-hieu" scope and syncs the first match', async () => {
+      mockClient.searchDocuments.mockResolvedValue({});
+      mockParseVbplSearchPage.mockReturnValue({
+        total: 1,
+        page: 1,
+        pageSize: 10,
+        items: [{ sourceUrl: 'https://vbpl.vn/doc/123', citation: 'x' }],
+      });
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '01/2025/QH15',
+      });
+
+      expect(mockClient.searchDocuments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          keyword: '01/2025/QH15',
+          searchScope: 'so-hieu',
+        }),
+      );
+      expect(mockClient.fetchDocument).toHaveBeenCalledWith(
+        'https://vbpl.vn/doc/123',
+      );
+      expect(result).toEqual({
+        found: true,
+        result: expect.objectContaining({ documentId: 'doc-1' }),
+      });
+    });
+
+    it('returns found: false when the search has zero matches', async () => {
+      mockClient.searchDocuments.mockResolvedValue({});
+      mockParseVbplSearchPage.mockReturnValue({
+        total: 0,
+        page: 1,
+        pageSize: 10,
+        items: [],
+      });
+
+      const result = await service.syncDocumentByCitation({
+        citation: '01/2025/QH15',
+      });
+
+      expect(result).toEqual({ found: false });
+      expect(mockClient.fetchDocument).not.toHaveBeenCalled();
+    });
+
+    it('derives issuedFrom/issuedTo from issuingYear and passes issuingBody through', async () => {
+      mockClient.searchDocuments.mockResolvedValue({});
+      mockParseVbplSearchPage.mockReturnValue({
+        total: 0,
+        page: 1,
+        pageSize: 10,
+        items: [],
+      });
+
+      await service.syncDocumentByCitation({
+        citation: '01/2025/QH15',
+        issuingYear: '2025',
+        issuingBody: 'Quốc hội',
+      });
+
+      expect(mockClient.searchDocuments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          issuedFrom: '01/01/2025',
+          issuedTo: '31/12/2025',
+          issuingBodies: ['Quốc hội'],
+        }),
+      );
+    });
+
+    it('threads force/runId through to syncDocument on a hit', async () => {
+      mockClient.searchDocuments.mockResolvedValue({});
+      mockParseVbplSearchPage.mockReturnValue({
+        total: 1,
+        page: 1,
+        pageSize: 10,
+        items: [{ sourceUrl: 'https://vbpl.vn/doc/123', citation: 'x' }],
+      });
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+
+      await service.syncDocumentByCitation(
+        { citation: '01/2025/QH15' },
+        true,
+        'run-1',
+      );
+
+      expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, true);
+      expect(mockPipelineLog.log).not.toHaveBeenCalled();
     });
   });
 });
