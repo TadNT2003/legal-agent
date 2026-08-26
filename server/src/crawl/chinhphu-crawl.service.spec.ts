@@ -36,6 +36,7 @@ describe('ChinhPhuCrawlService', () => {
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
   let mockChinhPhuSearch: jest.Mocked<any>;
+  let mockDownloadService: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -59,6 +60,9 @@ describe('ChinhPhuCrawlService', () => {
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
     mockChinhPhuSearch = { search: jest.fn() };
+    mockDownloadService = {
+      downloadAll: jest.fn().mockResolvedValue(['/tmp/51-2024-qh15.pdf']),
+    };
 
     service = new ChinhPhuCrawlService(
       mockClient,
@@ -67,6 +71,7 @@ describe('ChinhPhuCrawlService', () => {
       mockNodeRepo,
       mockPipelineLog,
       mockChinhPhuSearch,
+      mockDownloadService,
     );
   });
 
@@ -76,6 +81,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: null,
       extractionMethod: null,
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -89,13 +97,96 @@ describe('ChinhPhuCrawlService', () => {
     expect(mockClient.fetchDocumentPage).toHaveBeenCalledWith(
       'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
     );
-    expect(mockTextExtractor.extractText).toHaveBeenCalledWith([
-      'https://cdn.chinhphu.vn/files/51-2024-qh15.pdf',
-    ]);
+    expect(mockDownloadService.downloadAll).toHaveBeenCalledWith(
+      '51/2024/QH15',
+      'Luật Test',
+      ['https://cdn.chinhphu.vn/files/51-2024-qh15.pdf'],
+      mockClient,
+    );
+    expect(mockTextExtractor.extractText).toHaveBeenCalledWith({
+      citation: '51/2024/QH15',
+      title: 'Luật Test',
+      sourceUrl: 'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+      localFilePaths: ['/tmp/51-2024-qh15.pdf'],
+    });
     expect(result.documentId).toBe('doc-1');
     expect(result.changed).toBe(true);
     expect(result.hasFullText).toBe(false);
     expect(mockNodeRepo.syncNodes).not.toHaveBeenCalled();
+  });
+
+  it('does not download or call the extractor when there are no attachment file URLs', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw({ fileUrls: [] }));
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+
+    const result = await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+    );
+
+    expect(mockDownloadService.downloadAll).not.toHaveBeenCalled();
+    expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
+    expect(result.hasFullText).toBe(false);
+  });
+
+  it('stays metadata_only and logs a stage-b event when the extractor rejects the document', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+    mockTextExtractor.extractText.mockResolvedValue({
+      fullText: null,
+      extractionMethod: null,
+      status: 'rejected',
+      reason: 'RTF không được hỗ trợ',
+      pageProvenance: [],
+    });
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+
+    const result = await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+    );
+
+    expect(result.hasFullText).toBe(false);
+    expect(mockPipelineLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'vanban.chinhphu.vn',
+        stage: 'stage-b',
+        outcome: 'rejected',
+        reason: 'RTF không được hỗ trợ',
+      }),
+    );
+  });
+
+  it('catches a download failure, reports it as an error, and logs a stage-b event', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+    mockDownloadService.downloadAll.mockRejectedValue(
+      new Error('network unreachable'),
+    );
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+
+    const result = await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+    );
+
+    expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
+    expect(result.hasFullText).toBe(false);
+    expect(mockPipelineLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'vanban.chinhphu.vn',
+        stage: 'stage-b',
+        outcome: 'error',
+        reason: 'network unreachable',
+      }),
+    );
   });
 
   it('builds the document_node tree once fullText is available', async () => {
@@ -104,6 +195,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: 'Điều 1. Phạm vi điều chỉnh...',
       extractionMethod: 'docling-vlm',
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -138,6 +232,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: null,
       extractionMethod: null,
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: null,
@@ -160,6 +257,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: 'Điều 1. Phạm vi điều chỉnh...',
       extractionMethod: 'docling-vlm',
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -181,6 +281,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: 'nội dung không có Điều nào cả',
       extractionMethod: 'docling-vlm',
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -216,6 +319,9 @@ describe('ChinhPhuCrawlService', () => {
     mockTextExtractor.extractText.mockResolvedValue({
       fullText: null,
       extractionMethod: null,
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
     });
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -252,6 +358,9 @@ describe('ChinhPhuCrawlService', () => {
       mockTextExtractor.extractText.mockResolvedValue({
         fullText: null,
         extractionMethod: null,
+        status: 'ok',
+        reason: null,
+        pageProvenance: [],
       });
       mockRepo.upsertDocument.mockResolvedValue({
         documentId: 'doc-1',

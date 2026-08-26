@@ -1,5 +1,6 @@
 import {
   countDieuNodes,
+  detectDuplicateOrdinals,
   parseDocumentBody,
   romanToArabic,
 } from './document-node.parser';
@@ -1369,5 +1370,69 @@ describe('countDieuNodes', () => {
     expect(roots).toHaveLength(1);
     expect(roots[0].nodeType).toBe('phan');
     expect(countDieuNodes(roots)).toBe(1);
+  });
+});
+
+describe('detectDuplicateOrdinals', () => {
+  it('returns false for an empty tree', () => {
+    expect(detectDuplicateOrdinals([])).toBe(false);
+  });
+
+  it('returns false for a well-formed document with no colliding siblings', () => {
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      'Điều 2. Test 2',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(detectDuplicateOrdinals(roots)).toBe(false);
+  });
+
+  it('returns true when a table-misread Khoản collides with a real sibling (dedupeOrdinal fired)', () => {
+    // Mirrors dedupeOrdinal's own documented root cause: a genuine parse
+    // failure produces a second "1." sibling under the same Điều, which
+    // dedupeOrdinal papers over with a "1_2" suffix rather than colliding.
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      '1. Khoản một lặp lại do lỗi cào.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    const dieu = roots[0];
+    expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2', '1_2']);
+    expect(detectDuplicateOrdinals(roots)).toBe(true);
+  });
+
+  it('returns false when the "duplicate" Khoản is actually a quoted citation (excluded by design)', () => {
+    // §12c: the quoted target text's own "1." never reaches openNode/
+    // dedupeOrdinal at all — it's appended as inert text on the still-open
+    // citing Khoản — so the real post-quote "2." doesn't collide with
+    // anything despite the visible text repeating the digit "1".
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      'Sửa đổi, bổ sung như sau:',
+      '"1. Khoản một trong đoạn trích dẫn."',
+      '2. Khoản hai thực.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    const dieu = roots[0];
+    expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2']);
+    expect(detectDuplicateOrdinals(roots)).toBe(false);
+  });
+
+  it('detects a collision nested arbitrarily deep in the tree', () => {
+    const fullText = [
+      'PHẦN I',
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      '1. Khoản một lặp lại.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(detectDuplicateOrdinals(roots)).toBe(true);
   });
 });

@@ -6,10 +6,7 @@ import { CrawlController } from './crawl.controller';
 import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
 import { FallbackSearchService } from './fallback-search.service';
-import {
-  DOCUMENT_TEXT_EXTRACTOR,
-  NullDocumentTextExtractor,
-} from './document-text-extractor';
+import { DOCUMENT_TEXT_EXTRACTOR } from './document-text-extractor';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
 import { CongbaoClientService } from './congbao-client.service';
@@ -32,7 +29,10 @@ import {
 import { crawlConfig } from './crawl.config';
 import { JobQueueService } from '../job-queue/job-queue.service';
 import { JobWorkerService } from '../job-queue/job-worker';
+import { StageBHandoffQueueService } from '../job-queue/stage-b-handoff-queue.service';
+import { StageBHandoffWorkerService } from '../job-queue/stage-b-handoff-worker';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { stageBConfig } from '../text-extraction/stage-b.config';
 
 describe('CrawlModule', () => {
   let moduleRef: TestingModule;
@@ -52,7 +52,10 @@ describe('CrawlModule', () => {
       // app.module.ts) — rather than trying to fake the token via override —
       // makes it genuinely resolvable everywhere, matching production.
       imports: [
-        ConfigModule.forRoot({ load: [crawlConfig], isGlobal: true }),
+        ConfigModule.forRoot({
+          load: [crawlConfig, stageBConfig],
+          isGlobal: true,
+        }),
         CrawlModule,
       ],
     })
@@ -113,6 +116,26 @@ describe('CrawlModule', () => {
       })
       .overrideProvider(JobWorkerService)
       .useValue({
+        onModuleDestroy: jest.fn().mockResolvedValue(undefined),
+      })
+      // Same treatment as JobQueueService/JobWorkerService above: real
+      // StageBHandoffQueueService/StageBHandoffWorkerService construct a
+      // BullMQ Queue/QueueEvents/Worker needing a real Redis connection —
+      // not what this module-wiring test is about.
+      .overrideProvider(StageBHandoffQueueService)
+      .useValue({
+        extractText: jest.fn().mockResolvedValue({
+          fullText: null,
+          extractionMethod: null,
+          status: 'ok',
+          reason: null,
+          pageProvenance: [],
+        }),
+        onModuleDestroy: jest.fn().mockResolvedValue(undefined),
+      })
+      .overrideProvider(StageBHandoffWorkerService)
+      .useValue({
+        onModuleInit: jest.fn(),
         onModuleDestroy: jest.fn().mockResolvedValue(undefined),
       })
       .compile();
@@ -207,9 +230,13 @@ describe('CrawlModule', () => {
     expect(service).toBeInstanceOf(DocumentSyncCascadeService);
   });
 
-  it('provides a NullDocumentTextExtractor by default', () => {
+  it('binds DOCUMENT_TEXT_EXTRACTOR to the Stage B handoff queue by default', () => {
     const extractor = moduleRef.get(DOCUMENT_TEXT_EXTRACTOR);
-    expect(extractor).toBeInstanceOf(NullDocumentTextExtractor);
+    expect(extractor).toBeDefined();
+    expect(typeof extractor.extractText).toBe('function');
+    // useExisting aliases to the same overridden StageBHandoffQueueService
+    // instance registered above, not a separate NullDocumentTextExtractor.
+    expect(extractor).toBe(moduleRef.get(StageBHandoffQueueService));
   });
 
   it('registers CrawlController', () => {

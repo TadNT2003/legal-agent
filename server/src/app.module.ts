@@ -21,6 +21,7 @@ import { jobQueueConfig } from './job-queue/job-queue.config';
 import { OpenSearchModule } from './opensearch/opensearch.module';
 import { opensearchProjectorConfig } from './opensearch/opensearch.config';
 import { pipelineLogConfig } from './pipeline-log/pipeline-log.config';
+import { stageBConfig } from './text-extraction/stage-b.config';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { pipelineLogConfig } from './pipeline-log/pipeline-log.config';
         jobQueueConfig,
         opensearchProjectorConfig,
         pipelineLogConfig,
+        stageBConfig,
       ],
       validationSchema: envValidationSchema,
       validationOptions: {

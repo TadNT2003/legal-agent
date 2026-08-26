@@ -5,6 +5,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import type { ParsedLawDocument } from '../download/parsed-law-document.interface';
 import { VanBanChinhPhuClientService } from '../download/vanban-chinh-phu-client.service';
 import { parseDocumentDetailPage } from '../download/vanban-chinh-phu.parser';
 import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.repository';
@@ -13,11 +14,13 @@ import {
   NodeSyncRejectedError,
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { DocumentDownloadService } from '../text-extraction/document-download.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
 import { parseChinhPhuDocument } from './chinhphu.parser';
 import {
   DOCUMENT_TEXT_EXTRACTOR,
   type DocumentTextExtractor,
+  type ExtractedDocumentText,
 } from './document-text-extractor';
 
 export interface SyncChinhPhuDocumentResult {
@@ -31,11 +34,17 @@ export interface SyncChinhPhuDocumentResult {
  * Orchestrates a vanban.chinhphu.vn document sync — a supplementary source
  * alongside crawl/'s vbpl.vn (the primary source, see
  * docs/plan/law-index-plan.md's Context section on why). Mirrors
- * crawl/crawl.service.ts's syncDocument shape, minus everything that
- * doesn't apply here yet: no relations/lược đồ (vanban.chinhphu.vn has no
- * curated relationship graph), and no document_node tree unless
- * DOCUMENT_TEXT_EXTRACTOR actually produced fullText — see that port's own
- * doc comment for why it's a no-op today.
+ * crawl/crawl.service.ts's syncDocument shape, minus what permanently
+ * doesn't apply here: no relations/lược đồ (vanban.chinhphu.vn has no
+ * curated relationship graph, ever). Unlike vbpl.vn's Gate-2-gated
+ * fallback, vanban.chinhphu.vn never has a server-rendered "Nội dung" tab
+ * at all — its attachments always go through Stage B unconditionally (see
+ * extractViaStageB), downloading raw bytes first
+ * (text-extraction/document-download.service.ts) and calling
+ * DOCUMENT_TEXT_EXTRACTOR, which — since
+ * docs/plan/stage-a-implementation-plan.md Phase 4 — resolves to the Stage
+ * B handoff queue (job-queue/stage-b-handoff-queue.service.ts), not a bare
+ * in-process call.
  */
 @Injectable()
 export class ChinhPhuCrawlService {
@@ -49,7 +58,80 @@ export class ChinhPhuCrawlService {
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
     private readonly chinhPhuSearch: ChinhPhuSearchService,
+    private readonly downloadService: DocumentDownloadService,
   ) {}
+
+  /**
+   * vanban.chinhphu.vn never has server-rendered full text (see this
+   * module's own doc comment) — its attachments always go to Stage B
+   * unconditionally, no Gate-2-style trust decision needed the way
+   * vbpl.vn's does (see crawl.service.ts's resolveGate2). `raw.fileUrls`
+   * empty means genuinely nothing to extract (stays metadata_only, as
+   * before); a download/extraction failure is caught and reported as
+   * `status: 'error'` rather than aborting the whole sync.
+   */
+  private async extractViaStageB(
+    raw: ParsedLawDocument,
+    runId: string,
+  ): Promise<ExtractedDocumentText> {
+    if (raw.fileUrls.length === 0) {
+      return {
+        fullText: null,
+        extractionMethod: null,
+        status: 'ok',
+        reason: null,
+        pageProvenance: [],
+      };
+    }
+
+    try {
+      const localFilePaths = await this.downloadService.downloadAll(
+        raw.citation,
+        raw.title,
+        raw.fileUrls,
+        this.client,
+      );
+      const extracted = await this.textExtractor.extractText({
+        citation: raw.citation,
+        title: raw.title,
+        sourceUrl: raw.sourceUrl,
+        localFilePaths,
+      });
+      if (extracted.status !== 'ok') {
+        await this.pipelineLog.log({
+          citation: raw.citation,
+          title: raw.title,
+          source: 'vanban.chinhphu.vn',
+          stage: 'stage-b',
+          outcome: extracted.status,
+          reason: extracted.reason,
+          runId,
+        });
+      }
+      return extracted;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Stage B handoff failed for ${raw.sourceUrl}: ${message}`,
+      );
+      await this.pipelineLog.log({
+        citation: raw.citation,
+        title: raw.title,
+        source: 'vanban.chinhphu.vn',
+        stage: 'stage-b',
+        outcome: 'error',
+        reason: message,
+        runId,
+      });
+      return {
+        fullText: null,
+        extractionMethod: null,
+        status: 'error',
+        reason: message,
+        pageProvenance: [],
+      };
+    }
+  }
 
   /** See crawl.service.ts's syncDocument for why `force`/`runId` are optional — same reasoning, added for the citation cascade. */
   async syncDocument(
@@ -65,7 +147,7 @@ export class ChinhPhuCrawlService {
       );
     }
 
-    const extracted = await this.textExtractor.extractText(raw.fileUrls);
+    const extracted = await this.extractViaStageB(raw, runId);
     const parsed = parseChinhPhuDocument(raw, extracted);
 
     try {

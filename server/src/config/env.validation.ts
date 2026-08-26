@@ -54,4 +54,11 @@ export const envValidationSchema = Joi.object({
 
   // --- Stage A pipeline event log (server/src/pipeline-log/) ---
   PIPELINE_LOG_DIR: Joi.string().default('../log'),
+
+  // --- Stage B document-processing service (server/src/text-extraction/) ---
+  STAGE_B_BASE_URL: Joi.string().uri().default('http://localhost:8000'),
+  STAGE_B_TIMEOUT_MS: Joi.number().default(600000),
+  STAGE_B_POLL_INTERVAL_MS: Joi.number().default(5000),
+  STAGE_B_TEMP_DIR: Joi.string().default('../temp'),
+  STAGE_B_WORKER_CONCURRENCY: Joi.number().min(1).default(2),
 });

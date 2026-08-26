@@ -1,19 +1,29 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
 import { parseVbplPage, parseVbplSearchPage } from './vbpl.parser';
+import {
+  detectDuplicateOrdinals,
+  parseDocumentBody,
+} from './document-node.parser';
 import type {
+  ParsedVbplDocument,
   VbplSearchFilters,
   VbplSearchResult,
   VbplSearchResultItem,
 } from './vbpl-document.interface';
+import {
+  DOCUMENT_TEXT_EXTRACTOR,
+  type DocumentTextExtractor,
+} from './document-text-extractor';
 import { DocumentRepository } from '../persistence/document.repository';
 import {
   DocumentNodeRepository,
   NodeSyncRejectedError,
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { DocumentDownloadService } from '../text-extraction/document-download.service';
 import type { SearchSyncDocumentsDto } from './dto/search-sync-documents.dto';
 
 export interface SyncDocumentResult {
@@ -99,7 +109,113 @@ export class CrawlService {
     private readonly repo: DocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
+    @Inject(DOCUMENT_TEXT_EXTRACTOR)
+    private readonly textExtractor: DocumentTextExtractor,
+    private readonly downloadService: DocumentDownloadService,
   ) {}
+
+  /**
+   * Gate 2 (docs/proposal/scraping-pipeline-stage-a-design.md §3) — only
+   * meaningful on the vbpl.vn branch, since congbao/vanban never have a
+   * server-rendered "Nội dung" tab to trust in the first place. Decides
+   * whether to trust the scraped text as-is, or discard it and reconstruct
+   * via Stage B from the "Văn bản gốc" scanned original — 1 of 2
+   * conditions is enough:
+   *
+   *   1. dedupeOrdinal fired on a trial parse of the scraped text (a
+   *      genuine Điều/Khoản collision, not a quoted citation — see
+   *      detectDuplicateOrdinals's own doc comment for why quotes never
+   *      trip it).
+   *   2. fullText is null (no "Nội dung" tab at all) and an original
+   *      scanned document is available to fall back to.
+   *
+   * Returns `parsed` unchanged when Gate 2 doesn't trigger (the common
+   * case, and also the case where it "would" trigger but there is no
+   * original document to fall back to — nothing for Stage B to work from).
+   * Runs entirely outside any DB transaction — Stage B is a minutes-long
+   * external call, and holding a Postgres transaction open across it would
+   * be its own bug.
+   */
+  private async resolveGate2(
+    parsed: ParsedVbplDocument,
+    runId: string,
+  ): Promise<ParsedVbplDocument> {
+    const trigger = this.detectGate2Trigger(parsed);
+    if (!trigger) return parsed;
+
+    this.logger.log(
+      `Gate 2 triggered for ${parsed.sourceUrl} (${parsed.attributes.citation}): ${trigger} — falling back to Stage B`,
+    );
+    await this.pipelineLog.log({
+      citation: parsed.attributes.citation,
+      title: parsed.title,
+      source: 'vbpl.vn',
+      stage: 'gate2',
+      outcome: 'fallback_triggered',
+      reason: trigger,
+      runId,
+    });
+
+    try {
+      const localFilePaths = await this.downloadService.downloadAll(
+        parsed.attributes.citation,
+        parsed.title,
+        parsed.originalDocumentUrls,
+        this.client,
+      );
+      const extracted = await this.textExtractor.extractText({
+        citation: parsed.attributes.citation,
+        title: parsed.title,
+        sourceUrl: parsed.sourceUrl,
+        localFilePaths,
+      });
+      if (extracted.status !== 'ok') {
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'stage-b',
+          outcome: extracted.status,
+          reason: extracted.reason,
+          runId,
+        });
+        // A corrupted/no-Nội-dung-tab original isn't trusted either on
+        // reject/error — stays metadata_only, same as a genuine
+        // no-raw-file gap, rather than silently keeping the very text Gate
+        // 2 just decided not to trust.
+        return { ...parsed, fullText: null };
+      }
+      return { ...parsed, fullText: extracted.fullText };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Stage B handoff failed for ${parsed.sourceUrl}: ${message}`,
+      );
+      await this.pipelineLog.log({
+        citation: parsed.attributes.citation,
+        title: parsed.title,
+        source: 'vbpl.vn',
+        stage: 'stage-b',
+        outcome: 'error',
+        reason: message,
+        runId,
+      });
+      return { ...parsed, fullText: null };
+    }
+  }
+
+  private detectGate2Trigger(parsed: ParsedVbplDocument): string | null {
+    if (parsed.originalDocumentUrls.length === 0) return null;
+
+    if (parsed.fullText === null) {
+      return 'fullText is null (no "Nội dung" tab) and an original scanned document is available';
+    }
+
+    const tree = parseDocumentBody(parsed.fullText);
+    return detectDuplicateOrdinals(tree)
+      ? 'duplicate Điều/Khoản ordinals detected while parsing the scraped "Nội dung" text'
+      : null;
+  }
 
   /**
    * `force`/`runId` are optional, added for the citation cascade
@@ -117,7 +233,7 @@ export class CrawlService {
     runId: string = randomUUID(),
   ): Promise<SyncDocumentResult> {
     const raw = await this.client.fetchDocument(url);
-    const parsed = parseVbplPage(raw);
+    let parsed = parseVbplPage(raw);
 
     // Safety net (see law-index plan's Discovery section): the sitemap split
     // is the primary filter, but each page's own breadcrumb is the ground
@@ -134,6 +250,8 @@ export class CrawlService {
         healedReferences: 0,
       };
     }
+
+    parsed = await this.resolveGate2(parsed, runId);
 
     try {
       // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
@@ -233,7 +351,7 @@ export class CrawlService {
     force = false,
   ): Promise<UpdateDocumentByUrlResult | UpdateDocumentByUrlError> {
     const raw = await this.client.fetchDocument(url);
-    const parsed = parseVbplPage(raw);
+    let parsed = parseVbplPage(raw);
 
     if (parsed.scope !== 'trung-uong') {
       this.logger.warn(
@@ -247,6 +365,7 @@ export class CrawlService {
     }
 
     const runId = randomUUID();
+    parsed = await this.resolveGate2(parsed, runId);
     try {
       // Same transactional treatment as syncDocument above, and for the
       // same reason: a Gate 3 reject on a re-sync must leave the existing

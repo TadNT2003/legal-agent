@@ -502,6 +502,44 @@ export function countDieuNodes(tree: ParsedDocumentNode[]): number {
   return count;
 }
 
+/**
+ * Gate 2's own building block (docs/proposal/scraping-pipeline-stage-a-design.md
+ * §3, "Trùng lặp Điều/Khoản") — true when a dieu/khoan node anywhere in the
+ * tree carries a dedupeOrdinal-assigned `_2`/`_3`/... suffix, the only way
+ * such an ordinal ever contains an underscore (ordinals are otherwise plain
+ * digits/letters — see dedupeOrdinal's own doc comment). This is a reliable
+ * signal of a genuine parse failure dedupeOrdinal had to paper over — it is
+ * the caller's job (crawl.service.ts) to then decide whether to fall back to
+ * Stage B, not this function's.
+ *
+ * Content suppressed as a quoted citation (§12c), a flattened table (§12b),
+ * or an outer group (§17) is appended as inert text onto whatever node is
+ * already open — it never reaches openNode, so it never calls
+ * dedupeOrdinal and never trips this check. A document that legitimately
+ * quotes another document's numbering in full is therefore excluded
+ * automatically, exactly as the design calls for, without this function
+ * needing any quote-awareness of its own.
+ *
+ * Scoped to dieu/khoan (not diem/phu_luc), matching the design's own
+ * "Trùng lặp Điều/Khoản" wording — a whole-document Điều/Chương/Phần repeat
+ * is in practice never reachable here at all, since wouldRestartDocumentWide
+ * diverts it to a generic annex before openNode/dedupeOrdinal ever run; the
+ * dieu branch below is a defensive check for that node type, not a case
+ * expected to actually fire.
+ */
+export function detectDuplicateOrdinals(tree: ParsedDocumentNode[]): boolean {
+  for (const node of tree) {
+    if (
+      (node.nodeType === 'dieu' || node.nodeType === 'khoan') &&
+      /_\d+$/.test(node.ordinal)
+    ) {
+      return true;
+    }
+    if (detectDuplicateOrdinals(node.children)) return true;
+  }
+  return false;
+}
+
 export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // §16 (docs/monitoring/law-index-flagged-documents.md): some documents'
   // scraped fullText is Unicode NFD (combining marks decomposed, e.g. "ề" =

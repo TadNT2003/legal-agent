@@ -46,6 +46,7 @@ const makeParsedDoc = (
     consolidatesRawTitles: [],
     consolidatedIntoRawTitles: [],
   },
+  originalDocumentUrls: [],
 });
 
 describe('CrawlService', () => {
@@ -55,6 +56,8 @@ describe('CrawlService', () => {
   let mockRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
+  let mockTextExtractor: jest.Mocked<any>;
+  let mockDownloadService: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -91,6 +94,8 @@ describe('CrawlService', () => {
     };
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
+    mockTextExtractor = { extractText: jest.fn() };
+    mockDownloadService = { downloadAll: jest.fn() };
 
     service = new CrawlService(
       mockSitemap,
@@ -98,6 +103,8 @@ describe('CrawlService', () => {
       mockRepo,
       mockNodeRepo,
       mockPipelineLog,
+      mockTextExtractor,
+      mockDownloadService,
     );
   });
 
@@ -256,6 +263,214 @@ describe('CrawlService', () => {
       await service.syncDocument('https://vbpl.vn/doc/123', true);
 
       expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, true);
+    });
+
+    describe('Gate 2 (Stage B fallback)', () => {
+      it('does not trigger when fullText is present and well-formed', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          originalDocumentUrls: ['https://moj.gov.vn/original.pdf'],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockDownloadService.downloadAll).not.toHaveBeenCalled();
+        expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
+      });
+
+      it('does not trigger on a null fullText when there is no original document to fall back to', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          fullText: null,
+          originalDocumentUrls: [],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockDownloadService.downloadAll).not.toHaveBeenCalled();
+        expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
+      });
+
+      it('falls back to Stage B when fullText is null and an original document is available', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          fullText: null,
+          originalDocumentUrls: ['https://moj.gov.vn/original.pdf'],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockDownloadService.downloadAll.mockResolvedValue([
+          '/tmp/original.pdf',
+        ]);
+        mockTextExtractor.extractText.mockResolvedValue({
+          fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          extractionMethod: 'docling-vlm',
+          status: 'ok',
+          reason: null,
+          pageProvenance: [],
+        });
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockDownloadService.downloadAll).toHaveBeenCalledWith(
+          parsed.attributes.citation,
+          parsed.title,
+          ['https://moj.gov.vn/original.pdf'],
+          mockClient,
+        );
+        expect(mockTextExtractor.extractText).toHaveBeenCalledWith({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          sourceUrl: parsed.sourceUrl,
+          localFilePaths: ['/tmp/original.pdf'],
+        });
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          }),
+          false,
+        );
+        expect(mockPipelineLog.log).toHaveBeenCalledWith(
+          expect.objectContaining({
+            stage: 'gate2',
+            outcome: 'fallback_triggered',
+          }),
+        );
+      });
+
+      it('falls back to Stage B when a trial parse reveals duplicate Điều/Khoản ordinals', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const corruptedText = [
+          'Điều 1. Test',
+          '1. Khoản một.',
+          '2. Khoản hai.',
+          '1. Khoản một lặp lại do lỗi cào.',
+        ].join('\n');
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          fullText: corruptedText,
+          originalDocumentUrls: ['https://moj.gov.vn/original.pdf'],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockDownloadService.downloadAll.mockResolvedValue([
+          '/tmp/original.pdf',
+        ]);
+        mockTextExtractor.extractText.mockResolvedValue({
+          fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          extractionMethod: 'docling-vlm',
+          status: 'ok',
+          reason: null,
+          pageProvenance: [],
+        });
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockTextExtractor.extractText).toHaveBeenCalled();
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          }),
+          false,
+        );
+      });
+
+      it('discards the original text (stays metadata_only) when Stage B rejects it, and logs the reject', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          fullText: null,
+          originalDocumentUrls: ['https://moj.gov.vn/original.pdf'],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockDownloadService.downloadAll.mockResolvedValue([
+          '/tmp/original.pdf',
+        ]);
+        mockTextExtractor.extractText.mockResolvedValue({
+          fullText: null,
+          extractionMethod: null,
+          status: 'rejected',
+          reason: 'con dấu che nội dung',
+          pageProvenance: [],
+        });
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+          expect.objectContaining({ fullText: null }),
+          false,
+        );
+        expect(mockPipelineLog.log).toHaveBeenCalledWith(
+          expect.objectContaining({
+            stage: 'stage-b',
+            outcome: 'rejected',
+            reason: 'con dấu che nội dung',
+          }),
+        );
+      });
+
+      it('treats a thrown download/extraction failure as an error and stays metadata_only', async () => {
+        const raw: RawVbplPage = {} as RawVbplPage;
+        const parsed = {
+          ...makeParsedDoc('trung-uong'),
+          fullText: null,
+          originalDocumentUrls: ['https://moj.gov.vn/original.pdf'],
+        };
+        mockClient.fetchDocument.mockResolvedValue(raw);
+        mockParseVbplPage.mockReturnValue(parsed);
+        mockDownloadService.downloadAll.mockRejectedValue(
+          new Error('download failed'),
+        );
+        mockRepo.upsertDocument.mockResolvedValue({
+          documentId: 'doc-1',
+          changed: true,
+        });
+
+        await service.syncDocument('https://vbpl.vn/doc/123');
+
+        expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
+        expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
+          expect.objectContaining({ fullText: null }),
+          false,
+        );
+        expect(mockPipelineLog.log).toHaveBeenCalledWith(
+          expect.objectContaining({
+            stage: 'stage-b',
+            outcome: 'error',
+            reason: 'download failed',
+          }),
+        );
+      });
     });
 
     it('defaults force to false when omitted', async () => {

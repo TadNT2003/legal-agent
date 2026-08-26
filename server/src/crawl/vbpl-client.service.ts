@@ -201,6 +201,58 @@ export class VbplClientService implements OnModuleDestroy {
   }
 
   /**
+   * Downloads one "Văn bản gốc" scanned-original file by URL — plain HTTP,
+   * no browser needed, since VBPL_ORIGINAL_DOCUMENT_HOST is confirmed
+   * public/unauthenticated (see constants.ts). Used by
+   * text-extraction/document-download.service.ts to fetch bytes for Gate
+   * 2's Stage B handoff (docs/proposal/scraping-pipeline-stage-a-design.md
+   * §5) — a separate code path from fetchDocument's browser-driven scrape,
+   * since this is a direct file download, not a page render, and doesn't
+   * need (or take) the shared browser lock.
+   */
+  // `Response` alone resolves to playwright's own type in this file (see
+  // the import at the top) — globalThis.Response is the web/Node fetch()
+  // type this method (and its FileFetcher callers) actually need.
+  async fetchFile(url: string): Promise<globalThis.Response> {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new BadRequestException(`Not a valid URL: ${url}`);
+    }
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== VBPL_ORIGINAL_DOCUMENT_HOST
+    ) {
+      throw new BadRequestException(
+        `Refusing to download file from untrusted host: ${parsed.hostname}`,
+      );
+    }
+    await this.throttle();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    let response: globalThis.Response;
+    try {
+      response = await fetch(url, {
+        headers: { 'User-Agent': REQUEST_USER_AGENT },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new BadGatewayException(
+        `Failed to download ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!response.ok || !response.body) {
+      throw new BadGatewayException(
+        `Failed to download ${url}: HTTP ${response.status}`,
+      );
+    }
+    return response;
+  }
+
+  /**
    * Loads the "Văn bản gốc" tab and returns every distinct scanned-original
    * download URL vbpl.vn's own PDF viewer fetches from the MoJ MinIO
    * gateway — captured directly off the network response rather than

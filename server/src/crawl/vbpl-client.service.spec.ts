@@ -253,6 +253,57 @@ describe('VbplClientService', () => {
     });
   });
 
+  describe('fetchFile', () => {
+    const TRUSTED_URL =
+      'https://vbpl-bientap-gateway.moj.gov.vn/api/qtdc/public/doc/minio/buckets/vbpl/a.pdf';
+    let fetchMock: jest.Mock;
+
+    beforeEach(() => {
+      fetchMock = jest.fn();
+      (global as any).fetch = fetchMock;
+    });
+
+    it('downloads a file from the trusted original-document host', async () => {
+      const response = { ok: true, status: 200, body: {} };
+      fetchMock.mockResolvedValue(response);
+
+      const result = await service.fetchFile(TRUSTED_URL);
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        TRUSTED_URL,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'User-Agent': expect.any(String),
+          }),
+        }),
+      );
+      expect(result).toBe(response);
+    });
+
+    it('rejects a URL on an untrusted host without ever calling fetch', async () => {
+      await expect(service.fetchFile('https://evil.com/a.pdf')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('throws BadGatewayException on a non-ok response', async () => {
+      fetchMock.mockResolvedValue({ ok: false, status: 404, body: null });
+
+      await expect(service.fetchFile(TRUSTED_URL)).rejects.toThrow(
+        BadGatewayException,
+      );
+    });
+
+    it('throws BadGatewayException when fetch itself throws', async () => {
+      fetchMock.mockRejectedValue(new Error('ECONNRESET'));
+
+      await expect(service.fetchFile(TRUSTED_URL)).rejects.toThrow(
+        BadGatewayException,
+      );
+    });
+  });
+
   describe('concurrency guard (scraper-resilience-plan.md 5.4)', () => {
     function setUpBrowserMocks() {
       const { mockBrowser, mockContext } = createMockBrowser();
