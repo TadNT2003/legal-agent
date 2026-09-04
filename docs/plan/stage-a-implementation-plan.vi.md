@@ -2,11 +2,11 @@
 
 ## Bối cảnh
 
-Thiết kế cuối cùng của Stage A (`docs/proposal/scraping-pipeline-stage-a-design.md`, `.vi.md`) đã chốt: 1 luồng cào theo số hiệu văn bản, đi qua lần lượt vbpl.vn → congbao.chinhphu.vn → vanban.chinhphu.vn, 4 cổng quyết định, quy ước tải file về thư mục `temp/`, và bàn giao cho 1 service Python/FastAPI "Stage B" riêng để trích xuất text bằng OCR/VLM. Chưa có phần nào trong số này tồn tại dưới dạng code điều phối (orchestration) cả — hiện tại, vbpl.vn (`CrawlService`) và vanban.chinhphu.vn (`ChinhPhuCrawlService`) mỗi cái chỉ được sync qua URL nhập tay, congbao chưa có dòng code server nào, không có luồng cascade nào nhận vào 1 số hiệu trần rồi thử lần lượt các nguồn, `DOCUMENT_TEXT_EXTRACTOR` là 1 no-op vĩnh viễn, và không có gì reject 1 văn bản 0-Điều hay log lại có cấu trúc cả. Kế hoạch này sắp xếp trình tự công việc để lấp khoảng trống đó, dựa trên:
+Thiết kế cuối cùng của Stage A (`docs/proposal/scraping-pipeline-stage-a-design.md`, `.vi.md`) đã chốt: 1 luồng cào theo số hiệu văn bản, đi qua lần lượt vbpl.vn → congbao.chinhphu.vn → vanban.chinhphu.vn, 4 cổng quyết định, quy ước tải file về thư mục `temp/`, và bàn giao cho 1 service Python/FastAPI "document-processor" riêng để trích xuất text bằng OCR/VLM. Chưa có phần nào trong số này tồn tại dưới dạng code điều phối (orchestration) cả — hiện tại, vbpl.vn (`CrawlService`) và vanban.chinhphu.vn (`ChinhPhuCrawlService`) mỗi cái chỉ được sync qua URL nhập tay, congbao chưa có dòng code server nào, không có luồng cascade nào nhận vào 1 số hiệu trần rồi thử lần lượt các nguồn, `DOCUMENT_TEXT_EXTRACTOR` là 1 no-op vĩnh viễn, và không có gì reject 1 văn bản 0-Điều hay log lại có cấu trúc cả. Kế hoạch này sắp xếp trình tự công việc để lấp khoảng trống đó, dựa trên:
 
 - 2 lượt thiết kế độc lập (1 theo hướng triển khai từng giai đoạn/rủi ro thấp, 1 theo hướng kiến trúc đích hoàn chỉnh), được đối chiếu và hợp nhất bên dưới.
 - 3 lượt khảo sát code xác nhận chữ ký hàm hiện tại chính xác, cái gì tái dùng được, cái gì còn thiếu (`crawl/`, `persistence/`, `job-queue/`/`download/`/logging).
-- Các quyết định rõ ràng đã đưa ra khi 2 lượt thiết kế không thống nhất, hoặc khi 1 lượt rà soát phát hiện ra 1 khoảng trống thật: **(1)** reject "cấu trúc lạ" (0 Điều) phải **không để lại hàng `document` nào cả** trong Postgres — kể cả metadata — nghĩa là các lệnh ghi phải mang tính transactional, không phải "ghi metadata, chỉ bỏ qua cây". **(2)** chính sách "giữ song song output cũ và mới" (Q&A mục 3e) **nằm trong phạm vi**, qua 1 thiết kế bảng shadow cụ thể, không hoãn lại. **(3)** việc bàn giao cho Stage B chạy qua **1 queue BullMQ riêng**, tách biệt khỏi queue bị khóa bởi browser của scraper, do đặc tính thật của Stage B (nhiều phút mỗi văn bản, ~6% tỉ lệ cần retry). **(4)** reject ở Cổng 3 tái dùng field `skippedReason` **đã có sẵn** (xem Phase 1) thay vì tạo field mới song song, vì khi rà soát lại `crawl.service.ts` phát hiện mọi luồng tổng hợp kết quả batch/search-and-sync đều đã kiểm tra đúng field này — nếu tạo field mới, 1 reject trong lúc chạy batch sẽ vô hình với cơ chế báo cáo hiện tại. **(5)** toàn bộ bề mặt controller hợp nhất về **1 điểm vào duy nhất** — số hiệu bắt buộc, năm/cơ quan ban hành tùy chọn — và mọi endpoint theo từng nguồn, theo URL, hay bulk-crawl đều bị xóa bỏ, không giữ lại song song (xem "Hợp nhất endpoint" bên dưới).
+- Các quyết định rõ ràng đã đưa ra khi 2 lượt thiết kế không thống nhất, hoặc khi 1 lượt rà soát phát hiện ra 1 khoảng trống thật: **(1)** reject "cấu trúc lạ" (0 Điều) phải **không để lại hàng `document` nào cả** trong Postgres — kể cả metadata — nghĩa là các lệnh ghi phải mang tính transactional, không phải "ghi metadata, chỉ bỏ qua cây". **(2)** chính sách "giữ song song output cũ và mới" (Q&A mục 3e) **nằm trong phạm vi**, qua 1 thiết kế bảng shadow cụ thể, không hoãn lại. **(3)** việc bàn giao cho document-processor chạy qua **1 queue BullMQ riêng**, tách biệt khỏi queue bị khóa bởi browser của scraper, do đặc tính thật của document-processor (nhiều phút mỗi văn bản, ~6% tỉ lệ cần retry). **(4)** reject ở Cổng 3 tái dùng field `skippedReason` **đã có sẵn** (xem Phase 1) thay vì tạo field mới song song, vì khi rà soát lại `crawl.service.ts` phát hiện mọi luồng tổng hợp kết quả batch/search-and-sync đều đã kiểm tra đúng field này — nếu tạo field mới, 1 reject trong lúc chạy batch sẽ vô hình với cơ chế báo cáo hiện tại. **(5)** toàn bộ bề mặt controller hợp nhất về **1 điểm vào duy nhất** — số hiệu bắt buộc, năm/cơ quan ban hành tùy chọn — và mọi endpoint theo từng nguồn, theo URL, hay bulk-crawl đều bị xóa bỏ, không giữ lại song song (xem "Hợp nhất endpoint" bên dưới).
 
 Một vướng mắc có sẵn, không liên quan trực tiếp, cũng được phát hiện: chuỗi snapshot migration của Drizzle đã bị gãy (`meta/` chỉ có snapshot tới `0005`, journal đã ở `0007` — đã ghi nhận sẵn trong `docs/monitoring/law-index-flagged-documents.md` §14). Mọi phase bên dưới có thêm cột/bảng đều phụ thuộc vào việc này được sửa trước, nên nó là Phase 0.
 
@@ -34,7 +34,7 @@ Các hàm `syncDocument(url)` theo từng nguồn (`CrawlService`, `ChinhPhuCraw
 Đây là phần duy nhất của Stage A có ý nghĩa ngay cả với pipeline chỉ-vbpl *hiện tại* (1 văn bản dạng `263/2025/QH15` hiện đang bị index âm thầm với cây rỗng), và mọi phase sau đều tái dùng logger xây ở đây để báo reject/error. Các route `POST /crawl/url`/`PUT /crawl/url`/`POST /crawl/chinhphu/url` hiện tại vẫn còn tồn tại ở thời điểm này trong kế hoạch (chỉ bị xóa ở Phase 3), nên phase này vẫn demo được qua HTTP dù các route đó sẽ bị xóa sau.
 
 **Module mới `server/src/pipeline-log/`** (theo đúng kiểu "tạo thư mục khi khởi tạo" của `LawManifestService`):
-- `pipeline-event.interface.ts` — `PipelineLogEvent { timestamp, citation, title, source, stage: 'gate0'|'gate1'|'gate2'|'gate3'|'stage-b', outcome: 'skipped'|'not_found'|'fallback_triggered'|'rejected'|'error'|'ok', reason, runId }`.
+- `pipeline-event.interface.ts` — `PipelineLogEvent { timestamp, citation, title, source, stage: 'gate0'|'gate1'|'gate2'|'gate3'|'document-processor', outcome: 'skipped'|'not_found'|'fallback_triggered'|'rejected'|'error'|'ok', reason, runId }`.
 - `pipeline-log.config.ts` — `registerAs('pipelineLog', ...)`, `dir` lấy từ `process.env.PIPELINE_LOG_DIR ?? '../log'` (cùng cách `resolve(process.cwd(), ...)` như `lawDownloadConfig`), `fileNamePrefix`.
 - `pipeline-log.service.ts` — `PipelineLogService` (`OnModuleInit` tạo thư mục; 1 chuỗi promise `writeQueue` nối tiếp để các lệnh `appendFile` đồng thời không bị chèn dòng lẫn nhau). 1 file dùng chung, `log/stage-a-events.jsonl` — `runId` là mối liên kết giữa các dòng, không tách file theo từng lần chạy.
 - `pipeline-log.module.ts` — export `PipelineLogService`, import ở bất kỳ đâu cần log 1 cổng.
@@ -74,9 +74,9 @@ Chỉ cần ghép 3 luồng sync đã được chứng minh độc lập. Đây 
 
 **Kiểm chứng:** `POST /crawl/citation` với 1 số hiệu chỉ có ở vbpl trả về `{source: 'vbpl.vn', ...}`; 1 số hiệu sau 2010, không có ở vbpl, rơi xuống congbao; 1 số hiệu "Không số" trước 1976 chỉ có ở vanban rơi qua cả 2; 1 số hiệu không có ở nguồn nào trả về "không tìm thấy" (terminal). Sync lại với `force: true` bỏ qua được cổng content-version trên 1 số hiệu đã sync trước đó. `citation-cascade.service.spec.ts` mock cả 3 adapter theo nguồn và xác nhận thứ tự rơi, dừng ở lần khớp đầu, và cổng 0 cắt ngắn trước khi bất kỳ adapter nào được gọi. 1 bản cập nhật test/e2e controller xác nhận các route đã xóa giờ trả 404 và 2 route mới đã được kết nối.
 
-## Phase 4 — Mở rộng `DocumentTextExtractor`, tải về `temp/`, queue Stage B riêng
+## Phase 4 — Mở rộng `DocumentTextExtractor`, tải về `temp/`, queue document-processor riêng
 
-Nửa khó hơn — cơ chế fallback-tải-về của Cổng 2 và việc bàn giao Stage B thật qua queue.
+Nửa khó hơn — cơ chế fallback-tải-về của Cổng 2 và việc bàn giao document-processor thật qua queue.
 
 **Mở rộng port tại chỗ**, `server/src/crawl/document-text-extractor.ts`:
 ```ts
@@ -87,7 +87,7 @@ export interface DocumentTextExtractionInput {
 } // token đã ký của congbao sẽ hết hạn nếu để việc này cho ai khác làm sau.
 export interface ExtractedDocumentText {
   fullText: string | null; extractionMethod: string | null;
-  status: ExtractionStatus; reason: string | null; // lý do của chính Stage B —
+  status: ExtractionStatus; reason: string | null; // lý do của chính document-processor —
   pageProvenance: Array<{ page: number; method: string }>; // Stage A không bao giờ tự suy luận lại (đúng phạm vi của Cổng 3).
 }
 ```
@@ -95,13 +95,13 @@ export interface ExtractedDocumentText {
 
 **Module mới `server/src/text-extraction/`:**
 - `document-download.service.ts` — `downloadAll(citation, title, fileUrls, fetcher): Promise<string[]>`. Tái dùng `slugify`/`citationSlug`/`buildLawFolderName` của `download/filename.util.ts` để đặt tên 1 folder phẳng cho mỗi văn bản dưới `temp/` mới (không chia tier, khác `laws/`). Cần thêm 1 shape `FileFetcher` nhỏ cho client của mỗi nguồn (`VbplClientService` cần thêm hàm `fetchFile` — đã xác nhận hiện chưa có).
-- `stage-b.config.ts` — `registerAs('stageB', ...)` (base URL, timeout, khoảng poll, thư mục `temp/`).
-- `stage-b-document-text-extractor.service.ts` — `DocumentTextExtractor` thật: POST tới Stage B, nhận job id, poll tới khi có trạng thái cuối hoặc chạm ngưỡng timeout riêng.
+- `document-processor.config.ts` — `registerAs('documentProcessor', ...)` (base URL, timeout, khoảng poll, thư mục `temp/`).
+- `document-processor-text-extractor.service.ts` — `DocumentTextExtractor` thật: POST tới document-processor, nhận job id, poll tới khi có trạng thái cuối hoặc chạm ngưỡng timeout riêng.
 - `text-extraction.module.ts` — cung cấp `DOCUMENT_TEXT_EXTRACTOR` (thay `NullDocumentTextExtractor`, đúng điểm swap mà chính docstring của port đã hứa từ trước) + `DocumentDownloadService`.
 
-**Queue riêng, chạy bất đồng bộ** (theo quyết định 3), theo đúng hình dạng `JobQueueService`/`JobWorkerService` của `job-queue/` nhưng là 1 instance riêng: `server/src/job-queue/stage-b-handoff-queue.service.ts`, `stage-b-handoff-worker.ts`. Nhánh Cổng 2 của `CrawlService` (thử parse text của chính vbpl, kiểm tra `detectDuplicateOrdinals` — 1 hàm export mới cạnh `countDieuNodes`, tự động loại trừ trường hợp trích dẫn trong ngoặc kép vì các dòng bị ẩn đó không bao giờ chạm tới `dedupeOrdinal`/`openNode` — hoặc `fullText` null kèm `originalDocumentUrls` có giá trị) và Stage B vô điều kiện của congbao/vanban giờ đẩy vào queue này và chờ kết quả job (vẫn giữ nguyên hợp đồng HTTP đồng bộ của `POST /crawl/citation`, nhưng có thêm retry/backoff của queue cho tỉ lệ lỗi tạm thời ~6% của Stage B — khác với kiểu `/jobs/:jobId` của batch, vốn là bắn-rồi-poll; ở đây queue chỉ dùng để tăng độ bền nội bộ, không làm cho endpoint trở thành bất đồng bộ).
+**Queue riêng, chạy bất đồng bộ** (theo quyết định 3), theo đúng hình dạng `JobQueueService`/`JobWorkerService` của `job-queue/` nhưng là 1 instance riêng: `server/src/job-queue/document-processor-handoff-queue.service.ts`, `document-processor-handoff-worker.ts`. Nhánh Cổng 2 của `CrawlService` (thử parse text của chính vbpl, kiểm tra `detectDuplicateOrdinals` — 1 hàm export mới cạnh `countDieuNodes`, tự động loại trừ trường hợp trích dẫn trong ngoặc kép vì các dòng bị ẩn đó không bao giờ chạm tới `dedupeOrdinal`/`openNode` — hoặc `fullText` null kèm `originalDocumentUrls` có giá trị) và document-processor vô điều kiện của congbao/vanban giờ đẩy vào queue này và chờ kết quả job (vẫn giữ nguyên hợp đồng HTTP đồng bộ của `POST /crawl/citation`, nhưng có thêm retry/backoff của queue cho tỉ lệ lỗi tạm thời ~6% của document-processor — khác với kiểu `/jobs/:jobId` của batch, vốn là bắn-rồi-poll; ở đây queue chỉ dùng để tăng độ bền nội bộ, không làm cho endpoint trở thành bất đồng bộ).
 
-**Kiểm chứng:** 1 văn bản vbpl fixture mà bản parse thử khớp 1 hậu tố `dedupeOrdinal` không thuộc trường hợp trích dẫn sẽ kích hoạt tải về `temp/` và gọi qua queue mới tới 1 extractor **giả lập** (test double) — chứng minh được toàn bộ mà không cần Stage B thật. `document-node.parser.spec.ts` có thêm case cho `detectDuplicateOrdinals`, gồm 1 fixture trích dẫn để chứng minh không có false positive. `stage-b-handoff-worker.spec.ts` theo đúng khuôn `job-worker.spec.ts`.
+**Kiểm chứng:** 1 văn bản vbpl fixture mà bản parse thử khớp 1 hậu tố `dedupeOrdinal` không thuộc trường hợp trích dẫn sẽ kích hoạt tải về `temp/` và gọi qua queue mới tới 1 extractor **giả lập** (test double) — chứng minh được toàn bộ mà không cần document-processor thật. `document-node.parser.spec.ts` có thêm case cho `detectDuplicateOrdinals`, gồm 1 fixture trích dẫn để chứng minh không có false positive. `document-processor-handoff-worker.spec.ts` theo đúng khuôn `job-worker.spec.ts`.
 
 ## Phase 5 — Lưu trữ song song theo phiên bản (Q&A mục 3e)
 
@@ -118,7 +118,7 @@ Theo quyết định 2. **Giữ nguyên `document.citationId` là unique** (bỏ
 
 ## Ghi chú xuyên suốt
 
-- **Thêm config** (Phase 1 cho `pipelineLogConfig`, Phase 4 cho `stageBConfig`): cả 2 đều theo đúng pattern `registerAs` + Joi + mảng `load[]` của `app.module.ts` sẵn có (VD `crawlConfig`, `lawDownloadConfig`) — biến môi trường mới có `.default(...)` trong `env.validation.ts`, giống mọi key hiện có.
+- **Thêm config** (Phase 1 cho `pipelineLogConfig`, Phase 4 cho `documentProcessorConfig`): cả 2 đều theo đúng pattern `registerAs` + Joi + mảng `load[]` của `app.module.ts` sẵn có (VD `crawlConfig`, `lawDownloadConfig`) — biến môi trường mới có `.default(...)` trong `env.validation.ts`, giống mọi key hiện có.
 - **Phong cách test**: các file `*.spec.ts` trong codebase này dùng mock thủ công `jest.Mocked<T>` (không dùng `TestingModule`) cho test service/repository, và 1 bộ `schema/sqlite-schema.ts` + `*.integration.spec.ts` song song để kiểm tra hành vi transaction thật — cả tuyên bố rollback-transactional của Phase 1 lẫn `promote` của Phase 5 đều cần lớp integration này để đáng tin, không chỉ test đơn vị với repository giả lập.
 - **`sqlite-schema.ts` phải được cập nhật đồng bộ** với mọi thay đổi ở `document.schema.ts`/bảng mới (Phase 1 và 5) — đây là schema mà bộ test tích hợp thực sự chạy trên đó.
 - **Các bên gọi API** của những endpoint bị xóa (bất kỳ caller ngoài, script, hay tài liệu Swagger/OpenAPI tại `/api`) cần chuyển sang `POST /crawl/citation`/`/crawl/citation/batch` — kế hoạch này không có giai đoạn deprecate song song; Phase 3 xóa route cũ và thêm route mới trong cùng 1 lần thay đổi.
@@ -126,7 +126,7 @@ Theo quyết định 2. **Giữ nguyên `document.citationId` là unique** (bỏ
 ## File then chốt
 
 - `server/src/crawl/crawl.controller.ts` — mất 6 route, thêm 2 route, tất cả trong Phase 3.
-- `server/src/crawl/crawl.service.ts`, `chinhphu-crawl.service.ts` — cả 2 hàm sync đều được viết lại theo hướng transactional (Phase 1) và gọi Cổng 2/queue Stage B (Phase 4).
+- `server/src/crawl/crawl.service.ts`, `chinhphu-crawl.service.ts` — cả 2 hàm sync đều được viết lại theo hướng transactional (Phase 1) và gọi Cổng 2/queue document-processor (Phase 4).
 - `server/src/persistence/document-node.repository.ts` — điểm chốt duy nhất của Cổng 3 (Phase 1).
 - `server/src/persistence/document.repository.ts` — cổng chống trùng citation (Phase 3), mở rộng `upsertRelations` (Phase 2), định tuyến ghi (Phase 5).
 - `server/src/crawl/document-text-extractor.ts` — port đã mở rộng mà mọi nguồn đều dùng giống hệt nhau (Phase 4).

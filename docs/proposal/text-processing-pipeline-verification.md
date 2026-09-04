@@ -40,13 +40,13 @@ Two things moved the design forward from
 
 ## The architectural decision: separate service
 
-The Q&A confirms the document-processing pipeline (Stage B + the
+The Q&A confirms the document-processing pipeline (document-processor + the
 classify/extract/normalize steps) is **a separate service**, not a module
 inside the scraper `server/`. This is the load-bearing decision the rest of
 this verification hangs on. It is the right call for these reasons, all
 grounded in the actual evidence:
 
-- **The tooling is Python, the scraper is TypeScript.** Stage B's real
+- **The tooling is Python, the scraper is TypeScript.** document-processor's real
   extractors are `pdf-inspector`/docling/`pdfjs`/`mammoth`
   (`sandbox/congbao-evaluation`, `sandbox/extract-tool-resilience`), and the
   VLM is a self-hosted local model behind a Bifrost/vLLM gateway
@@ -61,7 +61,7 @@ grounded in the actual evidence:
   class from the scraper's sub-second Playwright/HTTP scrapes. Co-locating
   them in one process would let a 163-page document's ~37s/page VLM load
   starve or destabilize the scraper's browser lock.
-- **Independent failure + retry semantics.** Stage B has hard ~6% timeouts
+- **Independent failure + retry semantics.** document-processor has hard ~6% timeouts
   on table-dense pages that are *probabilistic* (same doc fails once, passes
   on retry — `DOCLING_VLM_REPORT.md` "3/50 documents fail outright"). That
   needs its own retry/checkpoint layer (the sandbox already builds
@@ -114,9 +114,9 @@ hierarchy is vbpl.vn → congbao.chinhphu.vn → vanban.chinhphu.vn").
 
 | Source              | Status in code                                                                          | What the cascade needs                                                                                                                                                     |
 | ------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| vbpl.vn             | **Done** (`CrawlService`, `VbplClientService`, full `document_node` + refs) | Its own text-error/table fallback into Stage B is the new 4th entry point — see "vbpl.vn's missing Nội dung tab → Stage B fallback" below                               |
+| vbpl.vn             | **Done** (`CrawlService`, `VbplClientService`, full `document_node` + refs) | Its own text-error/table fallback into document-processor is the new 4th entry point — see "vbpl.vn's missing Nội dung tab → document-processor fallback" below                               |
 | congbao.chinhphu.vn | **Not built** (sandbox + recon only)                                              | New client (plain HTTP + cheerio, binary-search discovery per`congbao_lib.py`), parser, repository, `/crawl/congbao/url`; reuse `DocumentRepository` so it gets refs |
-| vanban.chinhphu.vn  | **Done, metadata-only** (`ChinhPhuCrawlService`)                                | Its attachments are the input to Stage B; stays last-resort (archive reaches pre-1976)                                                                                     |
+| vanban.chinhphu.vn  | **Done, metadata-only** (`ChinhPhuCrawlService`)                                | Its attachments are the input to document-processor; stays last-resort (archive reaches pre-1976)                                                                                     |
 
 The current `FallbackSearchService` is `vbpl → vanban` (read-only search
 only). The cascade in the diagram is a **sync** path (vbpl → congbao →
@@ -128,9 +128,9 @@ between vbpl and vanban in *both* the search fallback and the new sync
 cascade (or the sync cascade may be built only where it's actually needed —
 verify which).
 
-## Stage B — shared raw-document pipeline (verified against the resolved Q&A)
+## document-processor — shared raw-document pipeline (verified against the resolved Q&A)
 
-The diagram's Stage B (raw doc → split pages → per-page classify/extract →
+The diagram's document-processor (raw doc → split pages → per-page classify/extract →
 merge → normalize → parse → Postgres) maps to these concrete, now-decided
 steps:
 
@@ -189,7 +189,7 @@ steps:
 
 congbao: ~77.5% of documents need zero OCR, 4.65% of pages (congbao
 REPORT). vanban: ~100% VLM (every page, structurally — no digital PDF).
-vbpl.vn: very low Stage B trigger rate (its text is usually fine; the
+vbpl.vn: very low document-processor trigger rate (its text is usually fine; the
 fallback is a safety net for the *next* not-yet-found scrape bug).
 
 ## Open technical decisions the separate-service choice raises
@@ -259,7 +259,7 @@ next to the scraper) and are the things to verify before committing:
 - congbao has **zero** server code (confirmed by grep) — only
   `sandbox/congbao-evaluation/` + the two recon docs.
 
-## vbpl.vn's missing Nội dung tab → Stage B fallback (deferred, design only)
+## vbpl.vn's missing Nội dung tab → document-processor fallback (deferred, design only)
 
 **Status: design note, not implemented.** This section records the decision
 and the concrete change shape for the one remaining gap on the vbpl.vn side:
@@ -311,11 +311,11 @@ waiting state. Two facts make this recoverable:
    document, not just the no-Nội-dung-tab ones: "Direct download URLs for
    the 'Văn bản gốc' tab's scanned original file(s) — present on every
    document, not just the no-'Nội dung'-tab ones." So when `fullText` is
-   null, `originalDocumentUrls` is the exact input Stage B needs (the
+   null, `originalDocumentUrls` is the exact input document-processor needs (the
    scanned original), and we already have it without an extra fetch.
-2. **Stage B is the same pipeline vanban will use.** The whole point of
+2. **document-processor is the same pipeline vanban will use.** The whole point of
    the separate-service design (see "The architectural decision: separate
-   service" above) is that Stage B's per-page classify/extract/normalize
+   service" above) is that document-processor's per-page classify/extract/normalize
    path is source-agnostic: it takes a raw file and a citation, returns
    normalized fullText. The same service that will process vanban's
    attachments will process vbpl.vn's scanned originals — no second
@@ -323,7 +323,7 @@ waiting state. Two facts make this recoverable:
 
 So `fullText: null` on a vbpl.vn document with at least one
 `originalDocumentUrls` entry is **not** a "legitimately empty tree" — it's
-a "we have the raw file but haven't run it through Stage B yet" state,
+a "we have the raw file but haven't run it through document-processor yet" state,
 which is exactly the state the `DocumentTextExtractor` port was designed
 to resolve. The difference from vanban today is only *when* we resolve it:
 vanban waits for the port to be implemented; vbpl.vn should resolve it on
@@ -363,7 +363,7 @@ The change is small and localized. The shape:
 
    The `originalDocumentUrls.length > 0` guard is the one real condition:
    a vbpl.vn document with no Nội dung tab *and* no scanned original is
-   genuinely metadata-only (nothing to run through Stage B), and that
+   genuinely metadata-only (nothing to run through document-processor), and that
    stays `metadata_only` as today. The no-Nội-dung-tab-with-attachment
    case is the one that changes.
 3. **The `syncNodes` contract stays unchanged.** `DocumentTextSource { fullText }` (`document-node.repository.ts`) is already the minimal
@@ -380,7 +380,7 @@ The change is small and localized. The shape:
    implementation of exactly this upgrade for the vanban side). The
    vbpl.vn fallback reuses that same column transition — no new schema,
    no new state.
-5. **Cost guard.** Stage B is long-running (VLM pages run 23-50s each,
+5. **Cost guard.** document-processor is long-running (VLM pages run 23-50s each,
    whole documents take minutes — see "The cost asymmetry" above). vbpl.vn
    documents with a Nội dung tab are the *majority* and never hit this
    branch, so the fallback only fires on the no-Nội-dung-tab minority.
@@ -395,7 +395,7 @@ The change is small and localized. The shape:
 ### What this does NOT change
 
 - **The parser.** `document-node.parser.ts` is untouched — it already
-  handles the normalized-text output Stage B produces (tables-as-HTML, see
+  handles the normalized-text output document-processor produces (tables-as-HTML, see
   "What changed since the original proposal" §1 above). The fallback
   feeds the parser the same shape of input the Nội dung tab already feeds
   it today; the parser doesn't know or care which path produced the text.
@@ -412,7 +412,7 @@ The change is small and localized. The shape:
   vbpl.vn document with no Nội dung tab AND no `originalDocumentUrls`
   entry stays `metadata_only` with an empty tree — that is still the
   honest label, because there is literally no raw file to run through
-  Stage B. The fallback only changes the case where the raw file *is*
+  document-processor. The fallback only changes the case where the raw file *is*
   on hand.
 - **The vanban.chinhphu.vn side.** `ChinhPhuCrawlService` already calls
   the same port (see `chinhphu-crawl.service.ts:70-74`); this fallback
@@ -422,15 +422,15 @@ The change is small and localized. The shape:
 ### Open question this note defers
 
 Whether the fallback should **block** the `syncNodes` call (synchronous:
-the document's tree is only written after Stage B finishes) or **decouple**
+the document's tree is only written after document-processor finishes) or **decouple**
 it (write the `document` row now as `metadata_only`, submit an async
-Stage B job, and upgrade to `full` + tree when the job completes). The
+document-processor job, and upgrade to `full` + tree when the job completes). The
 shape above is the synchronous one — simpler, and correct for the
 no-Nội-dung-tab minority where the caller is already waiting on a
 full-document scrape. The decoupled one matches the separate-service
 design's "service owns its own processing queue; the scraper submits an
 async job and polls" decision (see "Open technical decisions" §5 above)
-and is the right answer once Stage B is actually a separate long-running
+and is the right answer once document-processor is actually a separate long-running
 service rather than an in-process port. **Decide this when the real
 `DocumentTextExtractor` provider lands**, not before — until then the
 port is a no-op and either shape is equivalent.
@@ -439,7 +439,7 @@ port is a no-op and either shape is equivalent.
 
 The pipeline as drawn is **sound and consistent with the resolved
 decisions**, and the separate-service boundary is the right cut: it reuses
-the validated Python/VLM tooling, isolates the long-running high-cost Stage B
+the validated Python/VLM tooling, isolates the long-running high-cost document-processor
 from the scraper, and keeps the single battle-tested TS parser as the
 structural authority. Two **real contract changes** must be verified and
 designed before implementation (not discovered during it):

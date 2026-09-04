@@ -106,8 +106,8 @@ Trả lời: Đúng là có 1 custom logic gate riêng, đứng cạnh chỉ bá
 c) "Cấu trúc lạ" (mục 3a, zero Điều) chưa thấy có chỗ đứng cụ thể trong 2 diagram - không rõ được kiểm tra ở bước nào trước khi ghi Postgres
 Trả lời: Đã được wire vào bản diagram mới nhất - bản Claude review là bản cũ trong bộ nhớ, không phải bản mới nhất
 
-d) "Cấu trúc lạ" (zero Điều) có phải là 1 điều kiện kích hoạt fallback vbpl → Stage B không (giống "có bảng"/"lỗi dữ liệu")? Nếu có thì lãng phí, vì Stage B không sửa được 1 văn bản thật sự không có Điều
-Trả lời: Không, "zero Điều" không kích hoạt fallback vbpl → Stage B. Nó chỉ kích hoạt gate kiểm tra ngay trước khi index vào Postgres. Văn bản đó đơn giản là không được index, và được log lại
+d) "Cấu trúc lạ" (zero Điều) có phải là 1 điều kiện kích hoạt fallback vbpl → document-processor không (giống "có bảng"/"lỗi dữ liệu")? Nếu có thì lãng phí, vì document-processor không sửa được 1 văn bản thật sự không có Điều
+Trả lời: Không, "zero Điều" không kích hoạt fallback vbpl → document-processor. Nó chỉ kích hoạt gate kiểm tra ngay trước khi index vào Postgres. Văn bản đó đơn giản là không được index, và được log lại
 
 e) Con dấu che nội dung phát hiện trên 1 trang - reject nguyên cả văn bản, hay chỉ loại trang đó?
 Trả lời: Có, 1 trang bất kỳ có con dấu che (ngoại trừ con dấu ở phần người ký cuối văn bản) sẽ reject toàn bộ document node processing của văn bản đó. All-or-nothing, vì văn bản pháp luật cần đầy đủ, toàn vẹn
@@ -124,10 +124,10 @@ Trả lời: Giữ nguyên như hiện tại. Chỉnh backoff là mối quan tâ
 i) Model VLM tự host (SDS-AI/softdream qua Bifrost gateway) dùng trong đánh giá - có phải lựa chọn cuối cùng cho production không?
 Trả lời: Đúng, model này được xác nhận dùng cho production
 
-j) File gốc tải về để xử lý Stage B (download original) lưu ở đâu - dùng lại `laws/` (workflow A) hay chỗ khác?
+j) File gốc tải về để xử lý document-processor (download original) lưu ở đâu - dùng lại `laws/` (workflow A) hay chỗ khác?
 Trả lời: Không dùng lại `laws/`. Văn bản gốc tải về nằm ở 1 thư mục `temp/` mới, cấp cao nhất của dự án (ngang hàng `laws/`, `docs/`, `server/`). Theo convention của `laws/`: mỗi văn bản và toàn bộ file liên quan nằm chung 1 folder đặt tên theo văn bản đó - nhưng không chia theo tier (không có 14 thư mục cấp 1 như `laws/`), chỉ có 1 folder phẳng cho mỗi văn bản
 
-k) Tiêu chí "Lỗi dữ liệu" quyết định fallback vbpl → Stage B (mục "Lỗi dữ liệu text của vbpl HOẶC có bảng" trong diagram tổng) là gì, ngoài "có bảng" (đã rõ) và "duplicate Điều/Khoản" (đã biết)? Đây vốn là câu hỏi bỏ ngỏ ngay từ proposal gốc (docs/proposal/congbao-vanban-document-processing-pipeline.md, mục "Grounding note"), chưa từng chốt: 3 phương án từng nêu là (i) bất kỳ lần nào `dedupeOrdinal` backstop kích hoạt (rộng), (ii) `fullText` rỗng/null (hẹp hơn), (iii) `fullText` "ngắn bất thường so với độ dài kỳ vọng" (chưa từng cụ thể hóa)
+k) Tiêu chí "Lỗi dữ liệu" quyết định fallback vbpl → document-processor (mục "Lỗi dữ liệu text của vbpl HOẶC có bảng" trong diagram tổng) là gì, ngoài "có bảng" (đã rõ) và "duplicate Điều/Khoản" (đã biết)? Đây vốn là câu hỏi bỏ ngỏ ngay từ proposal gốc (docs/proposal/congbao-vanban-document-processing-pipeline.md, mục "Grounding note"), chưa từng chốt: 3 phương án từng nêu là (i) bất kỳ lần nào `dedupeOrdinal` backstop kích hoạt (rộng), (ii) `fullText` rỗng/null (hẹp hơn), (iii) `fullText` "ngắn bất thường so với độ dài kỳ vọng" (chưa từng cụ thể hóa)
 Trả lời: Chốt dùng 2 tiêu chí (i) và (ii):
 	1. Duplicate Điều/Khoản (dedupeOrdinal backstop kích hoạt) - NHƯNG loại trừ trường hợp trích dẫn trong ngoặc kép mang số thứ tự của văn bản gốc (mục 2c, §7/§12c) vì đây là hành vi đúng thiết kế, không phải lỗi dữ liệu
 	2. `fullText` rỗng/null - không có tab "Nội dung" trên vbpl.vn, chỉ có "Văn bản gốc" dạng scan (đã có sẵn trong schema: `document.rawSource.fullText === null` kèm `original_document_urls` có giá trị, không cần logic phát hiện mới)

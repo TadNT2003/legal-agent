@@ -5,7 +5,7 @@
 The final Stage A design (`docs/proposal/scraping-pipeline-stage-a-design.md`,
 `.vi.md`) is decided: a citation-driven cascade across vbpl.vn →
 congbao.chinhphu.vn → vanban.chinhphu.vn, four decision gates, a `temp/`
-download convention, and a hand-off to a separate Python/FastAPI "Stage B"
+download convention, and a hand-off to a separate Python/FastAPI "document-processor"
 service for OCR/VLM text extraction. None of this exists as orchestrated
 code yet — today, vbpl.vn (`CrawlService`) and vanban.chinhphu.vn
 (`ChinhPhuCrawlService`) are each synced only by hand-supplied URL, congbao
@@ -26,8 +26,8 @@ plan sequences the work to close that gap, informed by:
   be transactional, not "write metadata, skip the tree." **(2)** the
   "keep old + new pipeline output in parallel" policy (Q&A 3e) **is in
   scope**, via a concrete shadow-table design, not deferred. **(3)** the
-  Stage B hand-off runs through its **own dedicated BullMQ queue**, isolated
-  from the scraper's browser-lock-bound queue, given Stage B's real
+  document-processor hand-off runs through its **own dedicated BullMQ queue**, isolated
+  from the scraper's browser-lock-bound queue, given document-processor's real
   multi-minute/~6%-retry profile. **(4)** a reject on Gate 3 reuses the
   *existing* `skippedReason` field (see Phase 1) rather than inventing a
   parallel one, since a review of `crawl.service.ts` found every batch/search-and-sync aggregation path already branches on that exact field —
@@ -98,7 +98,7 @@ demoed over HTTP even though those routes are slated for removal later.
 
 **New module `server/src/pipeline-log/`** (mirrors `LawManifestService`'s
 directory-scaffolding-on-init pattern):
-- `pipeline-event.interface.ts` — `PipelineLogEvent { timestamp, citation, title, source, stage: 'gate0'|'gate1'|'gate2'|'gate3'|'stage-b', outcome: 'skipped'|'not_found'|'fallback_triggered'|'rejected'|'error'|'ok', reason, runId }`.
+- `pipeline-event.interface.ts` — `PipelineLogEvent { timestamp, citation, title, source, stage: 'gate0'|'gate1'|'gate2'|'gate3'|'document-processor', outcome: 'skipped'|'not_found'|'fallback_triggered'|'rejected'|'error'|'ok', reason, runId }`.
 - `pipeline-log.config.ts` — `registerAs('pipelineLog', ...)`, `dir` resolved from `process.env.PIPELINE_LOG_DIR ?? '../log'` (same `resolve(process.cwd(), ...)` idiom as `lawDownloadConfig`), `fileNamePrefix`.
 - `pipeline-log.service.ts` — `PipelineLogService` (`OnModuleInit` creates the dir; a chained `writeQueue` promise serializes concurrent `appendFile` calls so lines never interleave). One shared file, `log/stage-a-events.jsonl` — `runId` is the correlator across lines, not a file-per-run split.
 - `pipeline-log.module.ts` — exports `PipelineLogService`, imported wherever a gate needs to log.
@@ -192,10 +192,10 @@ Gate 0 short-circuit firing before any adapter is called. A controller
 e2e/spec update confirms the removed routes now 404 and the two new ones
 are wired.
 
-## Phase 4 — Widened `DocumentTextExtractor`, `temp/` download, dedicated Stage B queue
+## Phase 4 — Widened `DocumentTextExtractor`, `temp/` download, dedicated document-processor queue
 
 The harder half — Gate 2's fallback-download mechanic and a real,
-async-queued Stage B hand-off.
+async-queued document-processor hand-off.
 
 **Widen the port in place**, `server/src/crawl/document-text-extractor.ts`:
 ```ts
@@ -206,7 +206,7 @@ export interface DocumentTextExtractionInput {
 } // congbao's signed token is spent by the time this would run otherwise.
 export interface ExtractedDocumentText {
   fullText: string | null; extractionMethod: string | null;
-  status: ExtractionStatus; reason: string | null; // Stage B's own reason —
+  status: ExtractionStatus; reason: string | null; // document-processor's own reason —
   pageProvenance: Array<{ page: number; method: string }>; // never re-derived by Stage A (Gate 3's scope note).
 }
 ```
@@ -220,10 +220,10 @@ no-op behavior preserved).
   Requires each source's client to expose a small new `FileFetcher` shape
   (`VbplClientService` needs a `fetchFile` method added — confirmed it has
   none today).
-- `stage-b.config.ts` — `registerAs('stageB', ...)` (base URL, timeout, poll
+- `document-processor.config.ts` — `registerAs('documentProcessor', ...)` (base URL, timeout, poll
   interval, `temp/` dir).
-- `stage-b-document-text-extractor.service.ts` — the real
-  `DocumentTextExtractor`: POSTs to Stage B, gets a job id, polls until a
+- `document-processor-text-extractor.service.ts` — the real
+  `DocumentTextExtractor`: POSTs to document-processor, gets a job id, polls until a
   terminal status or its own timeout ceiling.
 - `text-extraction.module.ts` — provides `DOCUMENT_TEXT_EXTRACTOR` (swapping
   out `NullDocumentTextExtractor`, the exact point the port's own docstring
@@ -231,24 +231,24 @@ no-op behavior preserved).
 
 **Dedicated async queue** (per decision 3), mirroring `job-queue/`'s
 existing `JobQueueService`/`JobWorkerService` shape but as its own instance:
-`server/src/job-queue/stage-b-handoff-queue.service.ts`,
-`stage-b-handoff-worker.ts`. `CrawlService`'s Gate 2 branch (trial-parse
+`server/src/job-queue/document-processor-handoff-queue.service.ts`,
+`document-processor-handoff-worker.ts`. `CrawlService`'s Gate 2 branch (trial-parse
 vbpl's own text, check `detectDuplicateOrdinals` — a new export next to
 `countDieuNodes`, excluding the citation-quote case by construction since
 those suppressed lines never reach `dedupeOrdinal`/`openNode` — or null
 `fullText` with `originalDocumentUrls` present) and congbao/vanban's
-unconditional Stage B need now submit to this queue and await the job's
+unconditional document-processor need now submit to this queue and await the job's
 result (keeping `POST /crawl/citation`'s synchronous HTTP contract, while
-gaining the queue's own retry/backoff for Stage B's ~6% transient failure
+gaining the queue's own retry/backoff for document-processor's ~6% transient failure
 rate — this is different from the batch/`/jobs/:jobId` pattern, which is
 fire-and-forget-then-poll; here the queue is used for resilience
 internally, not to make the endpoint itself async).
 
 **Verify:** a fixture vbpl document whose trial-parse hits a non-citation-quote `dedupeOrdinal` suffix triggers download-to-`temp/` and a
 call through the new queue to a **stub** extractor (test double) — fully
-provable without a live Stage B. `document-node.parser.spec.ts` gets cases
+provable without a live document-processor. `document-node.parser.spec.ts` gets cases
 for `detectDuplicateOrdinals` including a citation-quote fixture proving
-zero false positives. `stage-b-handoff-worker.spec.ts` mirrors
+zero false positives. `document-processor-handoff-worker.spec.ts` mirrors
 `job-worker.spec.ts`'s pattern.
 
 ## Phase 5 — Parallel-versioning persistence (Q&A 3e)
@@ -288,7 +288,7 @@ superseded only after the explicit call).
 ## Cross-cutting notes
 
 - **Config additions** (Phase 1 for `pipelineLogConfig`, Phase 4 for
-  `stageBConfig`): both follow the existing `registerAs` + Joi +
+  `documentProcessorConfig`): both follow the existing `registerAs` + Joi +
   `app.module.ts` `load[]` pattern exactly (e.g. `crawlConfig`,
   `lawDownloadConfig`) — new env vars get `.default(...)` in
   `env.validation.ts`, same as every existing key.

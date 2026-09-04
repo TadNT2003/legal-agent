@@ -48,18 +48,18 @@ citation number
       |                              Postgres                vbpl.vn --> raw doc
       |                                                            |
       |                                                            v
-      |                                                  [Stage B, below]
+      |                                                  [document-processor, below]
       |
       +-- no --> congbao.chinhphu.vn: has document?
                      |
-                     +-- yes --> scrape congbao --> raw doc -----> [Stage B]
+                     +-- yes --> scrape congbao --> raw doc -----> [document-processor]
                      |                          --> references --> Postgres
                      |                          --> metadata ----> Postgres
                      |
                      +-- no --> vanban.chinhphu.vn: has document?
                                     |
                                     +-- yes --> scrape vanban --> metadata --> Postgres
-                                    |                         --> raw doc ---> [Stage B]
+                                    |                         --> raw doc ---> [document-processor]
                                     |
                                     +-- no --> report scrape failure (terminal)
 ```
@@ -69,7 +69,7 @@ argued for (vbpl.vn primary, congbao first fallback, vanban last resort) and add
 fourth entry point into the same shared pipeline: vbpl.vn's own text, when it's bad
 enough to distrust.
 
-### Stage B — shared raw-document pipeline
+### document-processor — shared raw-document pipeline
 
 Fed by three sources: vbpl.vn's downloaded original (fallback only), congbao's raw
 document, vanban's raw document.
@@ -109,7 +109,7 @@ raw document
  hierarchical structure --> Postgres (same instance as Stage A)
 ```
 
-Both Postgres targets in Stage A and Stage B are the same instance — the cascade and
+Both Postgres targets in Stage A and document-processor are the same instance — the cascade and
 the shared pipeline both write into the one `document`/`document_node`/
 `document_reference` schema, just via different entry paths depending on which source
 and which of vbpl.vn's two outcomes produced the content.
@@ -145,7 +145,7 @@ rate should now be low, and the precise trigger condition needs picking delibera
 "any document that ever hit the `dedupeOrdinal` backstop" (broad — hundreds per the
 log's historical counts, though falling as more shapes get fixed) versus something
 narrower like "empty `fullText`" or "suspiciously short relative to expected length."
-Those give very different fallback-trigger rates and very different load on Stage B.
+Those give very different fallback-trigger rates and very different load on document-processor.
 
 ## Open questions (need answers before this is implementation-ready)
 
@@ -259,7 +259,7 @@ congbao: ~95% of pages need nothing beyond the plain pdf-inspector/DOCX path (Ev
 full 200-document sample). vanban: expected close to 100% VLM fallback, every document,
 every time — it has no digital-PDF path at all, confirmed structurally
 (`document-text-extractor.ts`'s own comment), not just usually-scanned. vbpl.vn: expected
-very low trigger rate into Stage B at all, per the "Grounding note" above. Worth stating
+very low trigger rate into document-processor at all, per the "Grounding note" above. Worth stating
 explicitly wherever this pipeline's cost/throughput gets discussed later, so these very
 different profiles don't look like regressions against each other.
 
