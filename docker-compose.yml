@@ -163,6 +163,68 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  server:
+    build:
+      context: ./server
+    container_name: legal-agent-server
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=legal_agent
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=legal_agent
+      - OPENSEARCH_NODE=https://opensearch:9200
+      - OPENSEARCH_USERNAME=admin
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD}
+      # Same self-signed cert posture as server/.env.example's own dev
+      # default -- this cluster's cert isn't a real one either.
+      - OPENSEARCH_REJECT_UNAUTHORIZED=false
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USERNAME=neo4j
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD}
+      - CHROMADB_URL=http://chromadb:8000
+      # Resolved relative to /app (this image's WORKDIR) -- ../laws,
+      # ../log, ../temp land on /laws, /log, /temp, bind-mounted below.
+      - LAWS_DOWNLOAD_DIR=/laws
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - PIPELINE_LOG_DIR=/log
+      # Container-to-container traffic uses document-processor's own
+      # internal port (8000), not the host-mapped 8008.
+      - DOCUMENT_PROCESSOR_BASE_URL=http://document-processor:8000
+      - DOCUMENT_PROCESSOR_TIMEOUT_MS=10800000
+      - DOCUMENT_PROCESSOR_TEMP_DIR=/temp
+    volumes:
+      - ./laws:/laws
+      - ./log:/log
+      - ./temp:/temp
+    ports:
+      - "3000:3000"
+    networks:
+      - legal-agent-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      document-processor:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   opensearch-data:
