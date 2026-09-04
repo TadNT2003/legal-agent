@@ -105,6 +105,37 @@ services:
       retries: 5
     restart: unless-stopped
 
+  document-processor:
+    build:
+      context: ./document-processor
+    container_name: legal-agent-document-processor
+    environment:
+      - VLM_BASE_URL=${DOCUMENT_PROCESSOR_VLM_BASE_URL}
+      - VLM_API_KEY=${DOCUMENT_PROCESSOR_VLM_API_KEY}
+      - VLM_MODEL=${DOCUMENT_PROCESSOR_VLM_MODEL}
+      # Separate logical DB index from BullMQ's own (index 0) — see
+      # docs/plan/document-processor-implementation-plan.md's resolved "job store" fork.
+      - REDIS_URL=redis://redis:6379/1
+    volumes:
+      - document-processor-uploads:/app/data/uploads
+      - ./log:/log
+    # container port 8000 mapped to host 8008 — chromadb already owns host
+    # port 8000 (see document-processor/.env.example / server/.env.example).
+    ports:
+      - "8008:8000"
+    networks:
+      - legal-agent-net
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
   neo4j:
     image: neo4j:5.26-community
     container_name: legal-agent-neo4j
@@ -141,6 +172,7 @@ volumes:
   neo4j-logs:
   neo4j-import:
   neo4j-plugins:
+  document-processor-uploads:
 
 networks:
   legal-agent-net:
