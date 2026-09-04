@@ -119,7 +119,7 @@ export class CrawlService {
    * meaningful on the vbpl.vn branch, since congbao/vanban never have a
    * server-rendered "Nội dung" tab to trust in the first place. Decides
    * whether to trust the scraped text as-is, or discard it and reconstruct
-   * via Stage B from the "Văn bản gốc" scanned original — 1 of 2
+   * via document-processor from the "Văn bản gốc" scanned original — 1 of 2
    * conditions is enough:
    *
    *   1. dedupeOrdinal fired on a trial parse of the scraped text (a
@@ -131,8 +131,8 @@ export class CrawlService {
    *
    * Returns `parsed` unchanged when Gate 2 doesn't trigger (the common
    * case, and also the case where it "would" trigger but there is no
-   * original document to fall back to — nothing for Stage B to work from).
-   * Runs entirely outside any DB transaction — Stage B is a minutes-long
+   * original document to fall back to — nothing for document-processor to work from).
+   * Runs entirely outside any DB transaction — document-processor is a minutes-long
    * external call, and holding a Postgres transaction open across it would
    * be its own bug.
    */
@@ -144,7 +144,7 @@ export class CrawlService {
     if (!trigger) return parsed;
 
     this.logger.log(
-      `Gate 2 triggered for ${parsed.sourceUrl} (${parsed.attributes.citation}): ${trigger} — falling back to Stage B`,
+      `Gate 2 triggered for ${parsed.sourceUrl} (${parsed.attributes.citation}): ${trigger} — falling back to document-processor`,
     );
     await this.pipelineLog.log({
       citation: parsed.attributes.citation,
@@ -174,7 +174,7 @@ export class CrawlService {
           citation: parsed.attributes.citation,
           title: parsed.title,
           source: 'vbpl.vn',
-          stage: 'stage-b',
+          stage: 'document-processor',
           outcome: extracted.status,
           reason: extracted.reason,
           runId,
@@ -189,13 +189,13 @@ export class CrawlService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(
-        `Stage B handoff failed for ${parsed.sourceUrl}: ${message}`,
+        `document-processor handoff failed for ${parsed.sourceUrl}: ${message}`,
       );
       await this.pipelineLog.log({
         citation: parsed.attributes.citation,
         title: parsed.title,
         source: 'vbpl.vn',
-        stage: 'stage-b',
+        stage: 'document-processor',
         outcome: 'error',
         reason: message,
         runId,

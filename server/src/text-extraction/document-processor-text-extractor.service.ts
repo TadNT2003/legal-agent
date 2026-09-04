@@ -13,17 +13,17 @@ import type {
   ExtractedDocumentText,
   ExtractionStatus,
 } from '../crawl/document-text-extractor';
-import { stageBConfig } from './stage-b.config';
+import { documentProcessorConfig } from './document-processor.config';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-interface StageBSubmitResponse {
+interface DocumentProcessorSubmitResponse {
   jobId: string;
 }
 
-interface StageBStatusResponse {
+interface DocumentProcessorStatusResponse {
   status: 'pending' | 'processing' | ExtractionStatus;
   fullText: string | null;
   extractionMethod: string | null;
@@ -31,7 +31,7 @@ interface StageBStatusResponse {
   pageProvenance: Array<{ page: number; method: string }>;
 }
 
-const TERMINAL_STATUSES = new Set<StageBStatusResponse['status']>([
+const TERMINAL_STATUSES = new Set<DocumentProcessorStatusResponse['status']>([
   'ok',
   'rejected',
   'error',
@@ -40,7 +40,7 @@ const TERMINAL_STATUSES = new Set<StageBStatusResponse['status']>([
 /**
  * The real DOCUMENT_TEXT_EXTRACTOR provider — POSTs the already-downloaded
  * local files (see document-download.service.ts) plus the document's
- * metadata to the separate Stage B service, then polls its job-status
+ * metadata to the separate document-processor service, then polls its job-status
  * endpoint until a terminal status or this service's own timeout. Stage
  * B's own internal per-page classify/extract/normalize/parse pipeline is
  * out of scope here (see
@@ -48,19 +48,19 @@ const TERMINAL_STATUSES = new Set<StageBStatusResponse['status']>([
  * implements Stage A's half of the boundary: submit raw files in, get
  * normalized text + a status out.
  *
- * Used directly by stage-b-handoff-worker.ts inside its BullMQ job handler
+ * Used directly by document-processor-handoff-worker.ts inside its BullMQ job handler
  * — never injected under the DOCUMENT_TEXT_EXTRACTOR token itself, since
- * that token is bound to the queue-wrapped StageBHandoffQueueService
- * instead (see stage-b-handoff-queue.module.ts) so callers get retry/
+ * that token is bound to the queue-wrapped DocumentProcessorHandoffQueueService
+ * instead (see document-processor-handoff-queue.module.ts) so callers get retry/
  * backoff for free without knowing this class exists.
  */
 @Injectable()
-export class StageBDocumentTextExtractorService implements DocumentTextExtractor {
-  private readonly logger = new Logger(StageBDocumentTextExtractorService.name);
+export class DocumentProcessorTextExtractorService implements DocumentTextExtractor {
+  private readonly logger = new Logger(DocumentProcessorTextExtractorService.name);
 
   constructor(
-    @Inject(stageBConfig.KEY)
-    private readonly config: ConfigType<typeof stageBConfig>,
+    @Inject(documentProcessorConfig.KEY)
+    private readonly config: ConfigType<typeof documentProcessorConfig>,
   ) {}
 
   async extractText(
@@ -88,15 +88,15 @@ export class StageBDocumentTextExtractorService implements DocumentTextExtractor
       });
     } catch (err) {
       throw new BadGatewayException(
-        `Failed to submit Stage B extraction job for "${input.citation}": ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to submit document-processor extraction job for "${input.citation}": ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     if (!res.ok) {
       throw new BadGatewayException(
-        `Stage B rejected the extraction request for "${input.citation}": HTTP ${res.status}`,
+        `document-processor rejected the extraction request for "${input.citation}": HTTP ${res.status}`,
       );
     }
-    const body = (await res.json()) as StageBSubmitResponse;
+    const body = (await res.json()) as DocumentProcessorSubmitResponse;
     return body.jobId;
   }
 
@@ -109,10 +109,10 @@ export class StageBDocumentTextExtractorService implements DocumentTextExtractor
       const res = await fetch(`${this.config.baseUrl}/extract/${jobId}`);
       if (!res.ok) {
         throw new BadGatewayException(
-          `Stage B status check failed for job ${jobId} ("${citation}"): HTTP ${res.status}`,
+          `document-processor status check failed for job ${jobId} ("${citation}"): HTTP ${res.status}`,
         );
       }
-      const body = (await res.json()) as StageBStatusResponse;
+      const body = (await res.json()) as DocumentProcessorStatusResponse;
       if (TERMINAL_STATUSES.has(body.status)) {
         return {
           fullText: body.fullText,
@@ -125,13 +125,13 @@ export class StageBDocumentTextExtractorService implements DocumentTextExtractor
       await sleep(this.config.pollIntervalMs);
     }
     this.logger.warn(
-      `Stage B did not finish job ${jobId} ("${citation}") within ${this.config.timeoutMs}ms`,
+      `document-processor did not finish job ${jobId} ("${citation}") within ${this.config.timeoutMs}ms`,
     );
     return {
       fullText: null,
       extractionMethod: null,
       status: 'error',
-      reason: `Stage B did not finish within ${this.config.timeoutMs}ms`,
+      reason: `document-processor did not finish within ${this.config.timeoutMs}ms`,
       pageProvenance: [],
     };
   }

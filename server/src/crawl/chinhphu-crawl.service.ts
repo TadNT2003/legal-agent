@@ -38,12 +38,12 @@ export interface SyncChinhPhuDocumentResult {
  * doesn't apply here: no relations/lược đồ (vanban.chinhphu.vn has no
  * curated relationship graph, ever). Unlike vbpl.vn's Gate-2-gated
  * fallback, vanban.chinhphu.vn never has a server-rendered "Nội dung" tab
- * at all — its attachments always go through Stage B unconditionally (see
- * extractViaStageB), downloading raw bytes first
+ * at all — its attachments always go through document-processor unconditionally (see
+ * extractViaDocumentProcessor), downloading raw bytes first
  * (text-extraction/document-download.service.ts) and calling
  * DOCUMENT_TEXT_EXTRACTOR, which — since
  * docs/plan/stage-a-implementation-plan.md Phase 4 — resolves to the Stage
- * B handoff queue (job-queue/stage-b-handoff-queue.service.ts), not a bare
+ * B handoff queue (job-queue/document-processor-handoff-queue.service.ts), not a bare
  * in-process call.
  */
 @Injectable()
@@ -63,14 +63,14 @@ export class ChinhPhuCrawlService {
 
   /**
    * vanban.chinhphu.vn never has server-rendered full text (see this
-   * module's own doc comment) — its attachments always go to Stage B
+   * module's own doc comment) — its attachments always go to document-processor
    * unconditionally, no Gate-2-style trust decision needed the way
    * vbpl.vn's does (see crawl.service.ts's resolveGate2). `raw.fileUrls`
    * empty means genuinely nothing to extract (stays metadata_only, as
    * before); a download/extraction failure is caught and reported as
    * `status: 'error'` rather than aborting the whole sync.
    */
-  private async extractViaStageB(
+  private async extractViaDocumentProcessor(
     raw: ParsedLawDocument,
     runId: string,
   ): Promise<ExtractedDocumentText> {
@@ -102,7 +102,7 @@ export class ChinhPhuCrawlService {
           citation: raw.citation,
           title: raw.title,
           source: 'vanban.chinhphu.vn',
-          stage: 'stage-b',
+          stage: 'document-processor',
           outcome: extracted.status,
           reason: extracted.reason,
           runId,
@@ -112,13 +112,13 @@ export class ChinhPhuCrawlService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(
-        `Stage B handoff failed for ${raw.sourceUrl}: ${message}`,
+        `document-processor handoff failed for ${raw.sourceUrl}: ${message}`,
       );
       await this.pipelineLog.log({
         citation: raw.citation,
         title: raw.title,
         source: 'vanban.chinhphu.vn',
-        stage: 'stage-b',
+        stage: 'document-processor',
         outcome: 'error',
         reason: message,
         runId,
@@ -147,7 +147,7 @@ export class ChinhPhuCrawlService {
       );
     }
 
-    const extracted = await this.extractViaStageB(raw, runId);
+    const extracted = await this.extractViaDocumentProcessor(raw, runId);
     const parsed = parseChinhPhuDocument(raw, extracted);
 
     try {

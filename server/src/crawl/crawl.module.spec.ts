@@ -29,10 +29,10 @@ import {
 import { crawlConfig } from './crawl.config';
 import { JobQueueService } from '../job-queue/job-queue.service';
 import { JobWorkerService } from '../job-queue/job-worker';
-import { StageBHandoffQueueService } from '../job-queue/stage-b-handoff-queue.service';
-import { StageBHandoffWorkerService } from '../job-queue/stage-b-handoff-worker';
+import { DocumentProcessorHandoffQueueService } from '../job-queue/document-processor-handoff-queue.service';
+import { DocumentProcessorHandoffWorkerService } from '../job-queue/document-processor-handoff-worker';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
-import { stageBConfig } from '../text-extraction/stage-b.config';
+import { documentProcessorConfig } from '../text-extraction/document-processor.config';
 
 describe('CrawlModule', () => {
   let moduleRef: TestingModule;
@@ -53,7 +53,7 @@ describe('CrawlModule', () => {
       // makes it genuinely resolvable everywhere, matching production.
       imports: [
         ConfigModule.forRoot({
-          load: [crawlConfig, stageBConfig],
+          load: [crawlConfig, documentProcessorConfig],
           isGlobal: true,
         }),
         CrawlModule,
@@ -119,10 +119,10 @@ describe('CrawlModule', () => {
         onModuleDestroy: jest.fn().mockResolvedValue(undefined),
       })
       // Same treatment as JobQueueService/JobWorkerService above: real
-      // StageBHandoffQueueService/StageBHandoffWorkerService construct a
+      // DocumentProcessorHandoffQueueService/DocumentProcessorHandoffWorkerService construct a
       // BullMQ Queue/QueueEvents/Worker needing a real Redis connection —
       // not what this module-wiring test is about.
-      .overrideProvider(StageBHandoffQueueService)
+      .overrideProvider(DocumentProcessorHandoffQueueService)
       .useValue({
         extractText: jest.fn().mockResolvedValue({
           fullText: null,
@@ -133,7 +133,7 @@ describe('CrawlModule', () => {
         }),
         onModuleDestroy: jest.fn().mockResolvedValue(undefined),
       })
-      .overrideProvider(StageBHandoffWorkerService)
+      .overrideProvider(DocumentProcessorHandoffWorkerService)
       .useValue({
         onModuleInit: jest.fn(),
         onModuleDestroy: jest.fn().mockResolvedValue(undefined),
@@ -230,13 +230,13 @@ describe('CrawlModule', () => {
     expect(service).toBeInstanceOf(DocumentSyncCascadeService);
   });
 
-  it('binds DOCUMENT_TEXT_EXTRACTOR to the Stage B handoff queue by default', () => {
+  it('binds DOCUMENT_TEXT_EXTRACTOR to the document-processor handoff queue by default', () => {
     const extractor = moduleRef.get(DOCUMENT_TEXT_EXTRACTOR);
     expect(extractor).toBeDefined();
     expect(typeof extractor.extractText).toBe('function');
-    // useExisting aliases to the same overridden StageBHandoffQueueService
+    // useExisting aliases to the same overridden DocumentProcessorHandoffQueueService
     // instance registered above, not a separate NullDocumentTextExtractor.
-    expect(extractor).toBe(moduleRef.get(StageBHandoffQueueService));
+    expect(extractor).toBe(moduleRef.get(DocumentProcessorHandoffQueueService));
   });
 
   it('registers CrawlController', () => {

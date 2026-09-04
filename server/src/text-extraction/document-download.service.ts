@@ -3,7 +3,7 @@ import type { ConfigType } from '@nestjs/config';
 import { mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { buildFilename, buildLawFolderName } from '../download/filename.util';
-import { stageBConfig } from './stage-b.config';
+import { documentProcessorConfig } from './document-processor.config';
 
 /**
  * Minimal shape this service needs from a source's own client — satisfied
@@ -20,7 +20,7 @@ export interface FileFetcher {
  * under `temp/` (project root, sibling to `laws/`/`docs/`/`server/` — NOT
  * the same directory laws/ uses, and not split into laws/'s 14 tiers) —
  * see docs/proposal/scraping-pipeline-stage-a-design.md §5. Stage A always
- * fetches bytes itself before handing off to Stage B, never a bare URL: a
+ * fetches bytes itself before handing off to document-processor, never a bare URL: a
  * short-lived signed download URL (e.g. congbao's, regenerated per page
  * render) would expire before a second process got around to fetching it,
  * and vbpl.vn's/vanban's more stable URLs are downloaded the same way for
@@ -31,8 +31,8 @@ export class DocumentDownloadService {
   private readonly logger = new Logger(DocumentDownloadService.name);
 
   constructor(
-    @Inject(stageBConfig.KEY)
-    private readonly config: ConfigType<typeof stageBConfig>,
+    @Inject(documentProcessorConfig.KEY)
+    private readonly config: ConfigType<typeof documentProcessorConfig>,
   ) {}
 
   async downloadAll(

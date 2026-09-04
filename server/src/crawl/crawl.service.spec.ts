@@ -265,7 +265,7 @@ describe('CrawlService', () => {
       expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, true);
     });
 
-    describe('Gate 2 (Stage B fallback)', () => {
+    describe('Gate 2 (document-processor fallback)', () => {
       it('does not trigger when fullText is present and well-formed', async () => {
         const raw: RawVbplPage = {} as RawVbplPage;
         const parsed = {
@@ -307,7 +307,7 @@ describe('CrawlService', () => {
         expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
       });
 
-      it('falls back to Stage B when fullText is null and an original document is available', async () => {
+      it('falls back to document-processor when fullText is null and an original document is available', async () => {
         const raw: RawVbplPage = {} as RawVbplPage;
         const parsed = {
           ...makeParsedDoc('trung-uong'),
@@ -320,7 +320,7 @@ describe('CrawlService', () => {
           '/tmp/original.pdf',
         ]);
         mockTextExtractor.extractText.mockResolvedValue({
-          fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          fullText: 'Điều 1. Nội dung phục hồi từ document-processor.',
           extractionMethod: 'docling-vlm',
           status: 'ok',
           reason: null,
@@ -347,7 +347,7 @@ describe('CrawlService', () => {
         });
         expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
           expect.objectContaining({
-            fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+            fullText: 'Điều 1. Nội dung phục hồi từ document-processor.',
           }),
           false,
         );
@@ -359,7 +359,7 @@ describe('CrawlService', () => {
         );
       });
 
-      it('falls back to Stage B when a trial parse reveals duplicate Điều/Khoản ordinals', async () => {
+      it('falls back to document-processor when a trial parse reveals duplicate Điều/Khoản ordinals', async () => {
         const raw: RawVbplPage = {} as RawVbplPage;
         const corruptedText = [
           'Điều 1. Test',
@@ -378,7 +378,7 @@ describe('CrawlService', () => {
           '/tmp/original.pdf',
         ]);
         mockTextExtractor.extractText.mockResolvedValue({
-          fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+          fullText: 'Điều 1. Nội dung phục hồi từ document-processor.',
           extractionMethod: 'docling-vlm',
           status: 'ok',
           reason: null,
@@ -394,13 +394,13 @@ describe('CrawlService', () => {
         expect(mockTextExtractor.extractText).toHaveBeenCalled();
         expect(mockRepo.upsertDocument).toHaveBeenCalledWith(
           expect.objectContaining({
-            fullText: 'Điều 1. Nội dung phục hồi từ Stage B.',
+            fullText: 'Điều 1. Nội dung phục hồi từ document-processor.',
           }),
           false,
         );
       });
 
-      it('discards the original text (stays metadata_only) when Stage B rejects it, and logs the reject', async () => {
+      it('discards the original text (stays metadata_only) when document-processor rejects it, and logs the reject', async () => {
         const raw: RawVbplPage = {} as RawVbplPage;
         const parsed = {
           ...makeParsedDoc('trung-uong'),
@@ -432,7 +432,7 @@ describe('CrawlService', () => {
         );
         expect(mockPipelineLog.log).toHaveBeenCalledWith(
           expect.objectContaining({
-            stage: 'stage-b',
+            stage: 'document-processor',
             outcome: 'rejected',
             reason: 'con dấu che nội dung',
           }),
@@ -465,7 +465,7 @@ describe('CrawlService', () => {
         );
         expect(mockPipelineLog.log).toHaveBeenCalledWith(
           expect.objectContaining({
-            stage: 'stage-b',
+            stage: 'document-processor',
             outcome: 'error',
             reason: 'download failed',
           }),

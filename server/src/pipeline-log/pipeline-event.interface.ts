@@ -7,7 +7,7 @@
  * not a file-per-run split — this file accumulates across every run.
  */
 export type PipelineLogStage =
-  'gate0' | 'gate1' | 'gate2' | 'gate3' | 'stage-b';
+  'gate0' | 'gate1' | 'gate2' | 'gate3' | 'document-processor';
 
 export type PipelineLogOutcome =
   'skipped' | 'not_found' | 'fallback_triggered' | 'rejected' | 'error' | 'ok';

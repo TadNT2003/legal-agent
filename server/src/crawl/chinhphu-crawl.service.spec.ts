@@ -132,7 +132,7 @@ describe('ChinhPhuCrawlService', () => {
     expect(result.hasFullText).toBe(false);
   });
 
-  it('stays metadata_only and logs a stage-b event when the extractor rejects the document', async () => {
+  it('stays metadata_only and logs a document-processor event when the extractor rejects the document', async () => {
     mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
     mockParseDocumentDetailPage.mockReturnValue(makeRaw());
     mockTextExtractor.extractText.mockResolvedValue({
@@ -155,14 +155,14 @@ describe('ChinhPhuCrawlService', () => {
     expect(mockPipelineLog.log).toHaveBeenCalledWith(
       expect.objectContaining({
         source: 'vanban.chinhphu.vn',
-        stage: 'stage-b',
+        stage: 'document-processor',
         outcome: 'rejected',
         reason: 'RTF không được hỗ trợ',
       }),
     );
   });
 
-  it('catches a download failure, reports it as an error, and logs a stage-b event', async () => {
+  it('catches a download failure, reports it as an error, and logs a document-processor event', async () => {
     mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
     mockParseDocumentDetailPage.mockReturnValue(makeRaw());
     mockDownloadService.downloadAll.mockRejectedValue(
@@ -182,7 +182,7 @@ describe('ChinhPhuCrawlService', () => {
     expect(mockPipelineLog.log).toHaveBeenCalledWith(
       expect.objectContaining({
         source: 'vanban.chinhphu.vn',
-        stage: 'stage-b',
+        stage: 'document-processor',
         outcome: 'error',
         reason: 'network unreachable',
       }),

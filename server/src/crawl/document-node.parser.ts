@@ -510,7 +510,7 @@ export function countDieuNodes(tree: ParsedDocumentNode[]): number {
  * digits/letters — see dedupeOrdinal's own doc comment). This is a reliable
  * signal of a genuine parse failure dedupeOrdinal had to paper over — it is
  * the caller's job (crawl.service.ts) to then decide whether to fall back to
- * Stage B, not this function's.
+ * document-processor, not this function's.
  *
  * Content suppressed as a quoted citation (§12c), a flattened table (§12b),
  * or an outer group (§17) is appended as inert text onto whatever node is

@@ -8,7 +8,7 @@ export type ExtractionStatus = 'ok' | 'rejected' | 'error';
  * never a bare URL — because a signed download URL (e.g. congbao's
  * short-lived, page-render-scoped token) can expire before a second process
  * gets around to fetching it. `citation`/`title`/`sourceUrl` carry the
- * document's identity through to Stage B's own reject/error logging and
+ * document's identity through to document-processor's own reject/error logging and
  * versioning, which the old URL-only contract had no room for at all.
  */
 export interface DocumentTextExtractionInput {
@@ -22,22 +22,22 @@ export interface ExtractedDocumentText {
   fullText: string | null;
   extractionMethod: string | null;
   /**
-   * `ok` — trust `fullText`. `rejected` — Stage B finished but the content
+   * `ok` — trust `fullText`. `rejected` — document-processor finished but the content
    * is untrustworthy (seal covers content, non-standard structure, RTF) —
-   * `reason` is Stage B's own reject reason, not re-derived here. `error` —
-   * Stage B didn't finish (timeout/network) — an operational failure, a
+   * `reason` is document-processor's own reject reason, not re-derived here. `error` —
+   * document-processor didn't finish (timeout/network) — an operational failure, a
    * retry candidate, not a quality verdict. See
    * docs/proposal/scraping-pipeline-stage-a-design.md §3 for the full
    * reject/error split — Stage A never re-evaluates either judgment, it
    * only logs it and skips indexing on anything but `ok`.
    */
   status: ExtractionStatus;
-  /** Stage B's own reject/error reason — null only when status is 'ok'. */
+  /** document-processor's own reject/error reason — null only when status is 'ok'. */
   reason: string | null;
   /** Per-page extraction method (plain/OCR/VLM) — lets a caller detect a
    * cloud-VLM silent content-filter drop (an empty page with no error) even
-   * though Stage B's own local-VLM setup makes that risk low today. Empty
-   * when Stage B doesn't report page-level detail. */
+   * though document-processor's own local-VLM setup makes that risk low today. Empty
+   * when document-processor doesn't report page-level detail. */
   pageProvenance: Array<{ page: number; method: string }>;
 }
 
@@ -50,12 +50,12 @@ export interface ExtractedDocumentText {
  * PDF/DOC/RTF attachments (see chinhphu-document.interface.ts) — so
  * producing a document_node tree for a chinhphu-sourced document requires
  * first running those attachments through an OCR/VLM extraction step. That
- * step is a separate Python/FastAPI service ("Stage B") reached over HTTP —
- * see server/src/text-extraction/stage-b-document-text-extractor.service.ts,
- * the real provider, and server/src/job-queue/stage-b-handoff-queue.service.ts,
+ * step is a separate Python/FastAPI service ("document-processor") reached over HTTP —
+ * see server/src/text-extraction/document-processor-text-extractor.service.ts,
+ * the real provider, and server/src/job-queue/document-processor-handoff-queue.service.ts,
  * which wraps it with retry/backoff on a dedicated BullMQ queue. Swap the
  * DOCUMENT_TEXT_EXTRACTOR provider in crawl.module.ts for a different
- * implementation if Stage B's own transport ever changes.
+ * implementation if document-processor's own transport ever changes.
  */
 export interface DocumentTextExtractor {
   extractText(

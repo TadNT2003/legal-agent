@@ -11,28 +11,28 @@ import type {
   DocumentTextExtractionInput,
   ExtractedDocumentText,
 } from '../crawl/document-text-extractor';
-import { StageBDocumentTextExtractorService } from '../text-extraction/stage-b-document-text-extractor.service';
-import { stageBConfig } from '../text-extraction/stage-b.config';
+import { DocumentProcessorTextExtractorService } from '../text-extraction/document-processor-text-extractor.service';
+import { documentProcessorConfig } from '../text-extraction/document-processor.config';
 import { jobQueueConfig } from './job-queue.config';
 
 /**
- * Owns the BullMQ Worker for the Stage B handoff queue (see
- * stage-b-handoff-queue.service.ts) — a separate, process-local worker from
- * job-worker.ts's scraper worker, with concurrency > 1 since Stage B jobs
+ * Owns the BullMQ Worker for the document-processor handoff queue (see
+ * document-processor-handoff-queue.service.ts) — a separate, process-local worker from
+ * job-worker.ts's scraper worker, with concurrency > 1 since document-processor jobs
  * don't contend for VbplClientService's shared browser/page lock the
  * scraper jobs do.
  *
- * Calls StageBDocumentTextExtractorService directly (the concrete class,
+ * Calls DocumentProcessorTextExtractorService directly (the concrete class,
  * not the DOCUMENT_TEXT_EXTRACTOR token) — that token resolves to
- * StageBHandoffQueueService itself (see stage-b-handoff-queue.module.ts),
+ * DocumentProcessorHandoffQueueService itself (see document-processor-handoff-queue.module.ts),
  * so injecting it here would recursively re-submit every job to this same
- * queue instead of ever actually calling Stage B.
+ * queue instead of ever actually calling document-processor.
  */
 @Injectable()
-export class StageBHandoffWorkerService
+export class DocumentProcessorHandoffWorkerService
   implements OnModuleInit, OnModuleDestroy
 {
-  private readonly logger = new Logger(StageBHandoffWorkerService.name);
+  private readonly logger = new Logger(DocumentProcessorHandoffWorkerService.name);
   private worker: Worker<
     DocumentTextExtractionInput,
     ExtractedDocumentText
@@ -41,9 +41,9 @@ export class StageBHandoffWorkerService
   constructor(
     @Inject(jobQueueConfig.KEY)
     private readonly jobQueueCfg: ConfigType<typeof jobQueueConfig>,
-    @Inject(stageBConfig.KEY)
-    private readonly stageBCfg: ConfigType<typeof stageBConfig>,
-    private readonly rawExtractor: StageBDocumentTextExtractorService,
+    @Inject(documentProcessorConfig.KEY)
+    private readonly documentProcessorCfg: ConfigType<typeof documentProcessorConfig>,
+    private readonly rawExtractor: DocumentProcessorTextExtractorService,
   ) {}
 
   onModuleInit(): void {
@@ -51,18 +51,18 @@ export class StageBHandoffWorkerService
       DocumentTextExtractionInput,
       ExtractedDocumentText
     >(
-      this.stageBCfg.queueName,
+      this.documentProcessorCfg.queueName,
       (job: Job<DocumentTextExtractionInput>) =>
         this.rawExtractor.extractText(job.data),
       {
         connection: this.jobQueueCfg.redis,
-        concurrency: this.stageBCfg.workerConcurrency,
+        concurrency: this.documentProcessorCfg.workerConcurrency,
       },
     );
 
     this.worker.on('failed', (job, err) => {
       this.logger.error(
-        `Stage B handoff job ${job?.id} (${job?.data.citation}) failed: ${err instanceof Error ? err.message : String(err)}`,
+        `document-processor handoff job ${job?.id} (${job?.data.citation}) failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
   }

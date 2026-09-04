@@ -10,19 +10,19 @@ jest.mock('bullmq', () => ({
 }));
 
 import { Worker } from 'bullmq';
-import { StageBHandoffWorkerService } from './stage-b-handoff-worker';
+import { DocumentProcessorHandoffWorkerService } from './document-processor-handoff-worker';
 
 const MOCK_JOB_QUEUE_CONFIG = {
   redis: { host: 'localhost', port: 6379, password: undefined },
   queueName: 'law-index-crawl',
 };
 
-const MOCK_STAGE_B_CONFIG = {
-  baseUrl: 'http://stage-b.local',
+const MOCK_DOCUMENT_PROCESSOR_CONFIG = {
+  baseUrl: 'http://document-processor.local',
   timeoutMs: 600000,
   pollIntervalMs: 5000,
   tempDir: '/tmp/unused',
-  queueName: 'stage-b-handoff',
+  queueName: 'document-processor-handoff',
   workerConcurrency: 3,
 };
 
@@ -30,25 +30,25 @@ function makeJobMock(data: unknown) {
   return { id: 'job-1', data };
 }
 
-describe('StageBHandoffWorkerService', () => {
+describe('DocumentProcessorHandoffWorkerService', () => {
   let mockRawExtractor: { extractText: jest.Mock };
-  let worker: StageBHandoffWorkerService;
+  let worker: DocumentProcessorHandoffWorkerService;
 
   beforeEach(() => {
     jest.clearAllMocks();
     capturedProcessor = null;
     mockRawExtractor = { extractText: jest.fn() };
-    worker = new StageBHandoffWorkerService(
+    worker = new DocumentProcessorHandoffWorkerService(
       MOCK_JOB_QUEUE_CONFIG,
-      MOCK_STAGE_B_CONFIG,
+      MOCK_DOCUMENT_PROCESSOR_CONFIG,
       mockRawExtractor as any,
     );
     worker.onModuleInit();
   });
 
-  it('constructs the BullMQ Worker against the Stage B queue name with the configured concurrency', () => {
+  it('constructs the BullMQ Worker against the document-processor queue name with the configured concurrency', () => {
     expect(Worker).toHaveBeenCalledWith(
-      'stage-b-handoff',
+      'document-processor-handoff',
       expect.any(Function),
       expect.objectContaining({
         connection: MOCK_JOB_QUEUE_CONFIG.redis,

@@ -205,7 +205,7 @@ export class VbplClientService implements OnModuleDestroy {
    * no browser needed, since VBPL_ORIGINAL_DOCUMENT_HOST is confirmed
    * public/unauthenticated (see constants.ts). Used by
    * text-extraction/document-download.service.ts to fetch bytes for Gate
-   * 2's Stage B handoff (docs/proposal/scraping-pipeline-stage-a-design.md
+   * 2's document-processor handoff (docs/proposal/scraping-pipeline-stage-a-design.md
    * §5) — a separate code path from fetchDocument's browser-driven scrape,
    * since this is a direct file download, not a page render, and doesn't
    * need (or take) the shared browser lock.

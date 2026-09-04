@@ -13,38 +13,38 @@ jest.mock('bullmq', () => ({
 }));
 
 import { Queue, QueueEvents } from 'bullmq';
-import { StageBHandoffQueueService } from './stage-b-handoff-queue.service';
+import { DocumentProcessorHandoffQueueService } from './document-processor-handoff-queue.service';
 
 const MOCK_JOB_QUEUE_CONFIG = {
   redis: { host: 'localhost', port: 6379, password: undefined },
   queueName: 'law-index-crawl',
 };
 
-const MOCK_STAGE_B_CONFIG = {
-  baseUrl: 'http://stage-b.local',
+const MOCK_DOCUMENT_PROCESSOR_CONFIG = {
+  baseUrl: 'http://document-processor.local',
   timeoutMs: 600000,
   pollIntervalMs: 5000,
   tempDir: '/tmp/unused',
-  queueName: 'stage-b-handoff',
+  queueName: 'document-processor-handoff',
   workerConcurrency: 2,
 };
 
-describe('StageBHandoffQueueService', () => {
-  let service: StageBHandoffQueueService;
+describe('DocumentProcessorHandoffQueueService', () => {
+  let service: DocumentProcessorHandoffQueueService;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    service = new StageBHandoffQueueService(
+    service = new DocumentProcessorHandoffQueueService(
       MOCK_JOB_QUEUE_CONFIG,
-      MOCK_STAGE_B_CONFIG,
+      MOCK_DOCUMENT_PROCESSOR_CONFIG,
     );
   });
 
   it('constructs a Queue and QueueEvents against the configured queue name and redis connection', () => {
-    expect(Queue).toHaveBeenCalledWith('stage-b-handoff', {
+    expect(Queue).toHaveBeenCalledWith('document-processor-handoff', {
       connection: MOCK_JOB_QUEUE_CONFIG.redis,
     });
-    expect(QueueEvents).toHaveBeenCalledWith('stage-b-handoff', {
+    expect(QueueEvents).toHaveBeenCalledWith('document-processor-handoff', {
       connection: MOCK_JOB_QUEUE_CONFIG.redis,
     });
   });
@@ -78,7 +78,7 @@ describe('StageBHandoffQueueService', () => {
     );
     expect(waitUntilFinished).toHaveBeenCalledWith(
       expect.anything(),
-      MOCK_STAGE_B_CONFIG.timeoutMs,
+      MOCK_DOCUMENT_PROCESSOR_CONFIG.timeoutMs,
     );
     expect(result).toEqual(extractedResult);
   });
@@ -86,7 +86,7 @@ describe('StageBHandoffQueueService', () => {
   it('propagates a rejection when the job ultimately fails after retries', async () => {
     const waitUntilFinished = jest
       .fn()
-      .mockRejectedValue(new Error('Stage B unreachable'));
+      .mockRejectedValue(new Error('document-processor unreachable'));
     mockAdd.mockResolvedValue({ id: 'job-2', waitUntilFinished });
 
     await expect(
@@ -96,7 +96,7 @@ describe('StageBHandoffQueueService', () => {
         sourceUrl: 'https://vbpl.vn/doc/1',
         localFilePaths: [],
       }),
-    ).rejects.toThrow('Stage B unreachable');
+    ).rejects.toThrow('document-processor unreachable');
   });
 
   it('closes both the queue and queue events on module destroy', async () => {

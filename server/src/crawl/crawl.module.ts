@@ -1,7 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { VanBanChinhPhuClientService } from '../download/vanban-chinh-phu-client.service';
 import { JobQueueModule } from '../job-queue/job-queue.module';
-import { StageBHandoffQueueModule } from '../job-queue/stage-b-handoff-queue.module';
+import { DocumentProcessorHandoffQueueModule } from '../job-queue/document-processor-handoff-queue.module';
 import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.repository';
 import { CongbaoDocumentRepository } from '../persistence/congbao-document.repository';
 import { DbModule } from '../persistence/db.module';
@@ -78,9 +78,9 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
  *
  * Phase 4 of docs/plan/stage-a-implementation-plan.md swapped
  * DOCUMENT_TEXT_EXTRACTOR's provider from NullDocumentTextExtractor to the
- * Stage B handoff queue (StageBHandoffQueueModule, exporting the token
- * bound to StageBHandoffQueueService — see that module's own doc comment
- * for why a queue sits behind the same token instead of calling Stage B
+ * document-processor handoff queue (DocumentProcessorHandoffQueueModule, exporting the token
+ * bound to DocumentProcessorHandoffQueueService — see that module's own doc comment
+ * for why a queue sits behind the same token instead of calling document-processor
  * in-process) — both CrawlService (vbpl.vn's Gate 2 fallback) and
  * ChinhPhuCrawlService (vanban.chinhphu.vn's unconditional handoff) inject
  * it, plus TextExtractionModule's DocumentDownloadService to fetch raw
@@ -92,7 +92,7 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
     PipelineLogModule,
     forwardRef(() => JobQueueModule),
     TextExtractionModule,
-    StageBHandoffQueueModule,
+    DocumentProcessorHandoffQueueModule,
   ],
   controllers: [CrawlController],
   providers: [

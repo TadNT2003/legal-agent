@@ -2,14 +2,14 @@ import { BadGatewayException } from '@nestjs/common';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { StageBDocumentTextExtractorService } from './stage-b-document-text-extractor.service';
+import { DocumentProcessorTextExtractorService } from './document-processor-text-extractor.service';
 
 const MOCK_CONFIG = {
-  baseUrl: 'http://stage-b.local',
+  baseUrl: 'http://document-processor.local',
   timeoutMs: 2000,
   pollIntervalMs: 1,
   tempDir: '/tmp/unused',
-  queueName: 'stage-b-handoff',
+  queueName: 'document-processor-handoff',
   workerConcurrency: 2,
 };
 
@@ -21,17 +21,17 @@ function jsonResponse(body: unknown, ok = true): Response {
   } as unknown as Response;
 }
 
-describe('StageBDocumentTextExtractorService', () => {
-  let service: StageBDocumentTextExtractorService;
+describe('DocumentProcessorTextExtractorService', () => {
+  let service: DocumentProcessorTextExtractorService;
   let tempDir: string;
   let filePath: string;
   let fetchMock: jest.Mock;
 
   beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), 'stage-b-extractor-'));
+    tempDir = await mkdtemp(join(tmpdir(), 'document-processor-extractor-'));
     filePath = join(tempDir, 'a.pdf');
     await writeFile(filePath, 'pdf bytes');
-    service = new StageBDocumentTextExtractorService(MOCK_CONFIG);
+    service = new DocumentProcessorTextExtractorService(MOCK_CONFIG);
     fetchMock = jest.fn();
     (global as any).fetch = fetchMock;
   });
@@ -70,12 +70,12 @@ describe('StageBDocumentTextExtractorService', () => {
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
-      'http://stage-b.local/extract',
+      'http://document-processor.local/extract',
       expect.objectContaining({ method: 'POST' }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      'http://stage-b.local/extract/job-1',
+      'http://document-processor.local/extract/job-1',
     );
   });
 
@@ -120,7 +120,7 @@ describe('StageBDocumentTextExtractorService', () => {
   });
 
   it('returns an error status when the job never reaches a terminal status before the timeout', async () => {
-    const shortTimeoutService = new StageBDocumentTextExtractorService({
+    const shortTimeoutService = new DocumentProcessorTextExtractorService({
       ...MOCK_CONFIG,
       timeoutMs: 30,
       pollIntervalMs: 10,
