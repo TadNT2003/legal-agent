@@ -55,20 +55,74 @@ PROMPT = (
 # Genuinely new this phase (see implementation plan): a single self-report
 # signal for seal-over-content, extending the validated prompt above with
 # one final, strict marker line. SIGNATURE_ONLY covers the routine,
-# expected case (a seal stamped over the final signer's name/title) —
-# only CONTENT triggers the whole-document reject.
+# expected case (a seal stamped over the final signer/certification
+# block) — only CONTENT triggers the whole-document reject.
+#
+# Revision 1 (see docs/monitoring/document-processor-flagged-documents.md
+# §1): 14/2017/QH14 page 55's seal overlapped only a two-line signer title
+# ("KT. CHỦ NHIỆM VĂN PHÒNG CHỦ TỊCH NƯỚC" / "PHÓ CHỦ NHIỆM THƯỜNG TRỰC")
+# plus the signature stroke — confirmed visually and by the model's own
+# (correct, complete) transcription of that same text — yet the model
+# still self-reported CONTENT, deterministically (reproduced identically
+# 3x at temperature=0.0). The original wording's "a bare signature/title"
+# phrasing for the SIGNATURE_ONLY case likely read as "a single short
+# line only" to the model, so a multi-line title plus surrounding
+# certification text (office name, "SAO Y BẢN CHÍNH", date/place line)
+# tipped it into CONTENT. Fix: explicitly extended SIGNATURE_ONLY to the
+# whole final signer/certification block regardless of line count, and
+# narrowed CONTENT to specifically Điều/Khoản/Điểm text or a table cell.
+#
+# Revision 2 (see docs/monitoring/document-processor-flagged-documents.md
+# §2): re-running the corrected prompt against a wider sample surfaced a
+# second, mechanistically different false-positive pattern —
+# 176/2025/QH15 page 1 and 01/2026/QH16 page 15 both self-reported CONTENT
+# for a faint, partial seal impression positioned near a heading
+# ("QUYẾT NGHỊ:" / "Chương IV") whose own ink, confirmed by direct visual
+# inspection at high zoom, never actually crosses a single letterform —
+# there's clear whitespace between the mark and the text the whole time.
+# The (correct, complete) transcription confirmed nothing was obscured
+# either time. So Revision 1's overlap-based CONTENT/SIGNATURE_ONLY
+# distinction wasn't the problem here — the model was triggering on mere
+# *proximity* of a seal-shaped mark to text, without checking whether its
+# ink actually touches any letter. Fix: added an explicit first decision
+# gate on ink-overlap itself (not just which text is overlapped), with a
+# tie-break toward NONE on that specific question — proximity/faintness
+# without confirmed overlap must not read as CONTENT just because the
+# mark happens to sit next to a heading.
 SEAL_MARKER_ADDENDUM = (
     "\n\nFinally, after all transcribed content, add exactly one more "
     "line reporting whether an official seal (dấu) stamped on this page "
-    "visually overlaps and obscures any text: output `[[SEAL:NONE]]` if no "
-    "seal overlaps any text, `[[SEAL:SIGNATURE_ONLY]]` if a seal overlaps "
-    "only a signature / signer's name / signer's title (the routine, "
-    "expected case in a document's final signer block), or "
-    "`[[SEAL:CONTENT]]` if a seal visually overlaps and obscures any of "
-    "the document's substantive content — a Điều/Khoản/Điểm, a table "
-    "cell, or any text beyond a bare signature/title. This must be the "
-    "very last line of your output, in exactly this `[[SEAL:...]]` form "
-    "with one of the three literal values above, and nothing after it."
+    "visually overlaps and obscures any text. First check whether any "
+    "seal's own ink actually crosses over and obscures a letterform — "
+    "a seal (or a faint/partial seal impression) that merely sits near, "
+    "next to, or underneath a heading or line of text, with its ink "
+    "never actually touching any letter, does NOT count as overlapping "
+    "that text, no matter how close it is — proximity is not overlap. "
+    "If you cannot point to a specific letter whose shape is genuinely "
+    "broken up by a seal's ink, or if you are genuinely unsure whether "
+    "it actually touches any letter, output `[[SEAL:NONE]]`.\n"
+    "Only once you've confirmed a seal's ink does cross over and "
+    "obscure specific letters: output `[[SEAL:SIGNATURE_ONLY]]` if every "
+    "letter it touches belongs to the document's final "
+    "signer/certification block — the signer's name, their "
+    "title/position line(s) (including a multi-line title split across "
+    'two or more lines, e.g. "KT. CHỦ NHIỆM ..." / "PHÓ CHỦ NHIỆM ..."), '
+    'the signature stroke itself, or certification text in that same '
+    'block (e.g. "SAO Y BẢN CHÍNH", the certifying office\'s name, or '
+    "the certification date/place line) — this whole block is the "
+    "routine, expected case and still counts as SIGNATURE_ONLY even when "
+    "the seal crosses several of these lines at once, not only a single "
+    "bare name. Output `[[SEAL:CONTENT]]` only if a seal's ink crosses "
+    "over and obscures actual normative legal text outside that final "
+    "signer/certification block — part of a Điều/Khoản/Điểm's own "
+    "numbering or body text, or a table cell — such that a specific "
+    "letter, digit, or figure there is genuinely harder to read because "
+    "of it. If you are genuinely unsure whether the overlapped text "
+    "belongs to the signer/certification block or to substantive legal "
+    "content (but you're sure some letter there is touched), output "
+    "`[[SEAL:SIGNATURE_ONLY]]`. This must be the very last line of your "
+    "output, in exactly this `[[SEAL:...]]` form with one of the three "
+    "literal values above, and nothing after it."
 )
 
 FULL_PROMPT = PROMPT + SEAL_MARKER_ADDENDUM

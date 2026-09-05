@@ -1,0 +1,11 @@
+# document-processor: flagged documents log
+
+**Status: manually maintained.** Nothing in `document-processor/` writes to this file (or the CSV below) automatically. Every record here was found by manual inspection after a real evaluation run against `document-processor` — see [`docs/plan/document-processor-implementation-plan.md`](../plan/document-processor-implementation-plan.md) for the service itself.
+
+**Scope, and how this differs from [`law-index-flagged-documents.md`](law-index-flagged-documents.md):** that file tracks vbpl.vn source-data/crawler/persistence issues in the Stage A ingestion pipeline. This file tracks issues specific to `document-processor` (Stage B) — the separate Python/FastAPI OCR/VLM extraction service — most centrally, cases where the VLM's own self-reported judgment (the seal-marker classification, `[[SEAL:NONE|SIGNATURE_ONLY|CONTENT]]`) turns out to be wrong. That signal was flagged from the start as "genuinely new, not validated anywhere prior" (see the implementation plan's own "Genuinely new" section) — this file is where real, confirmed misfires get tracked as that validation evidence accumulates.
+
+**This file holds only currently outstanding issues.** Once an issue is fully resolved (its own Status line reads `✅ Resolved`, with no unresolved residual/footnote still being tracked), its whole section — narrative and CSV rows both — moves to **[`document-processor-resolved-documents.md`](document-processor-resolved-documents.md)** (companion CSV: [`document-processor-resolved-documents.csv`](document-processor-resolved-documents.csv)). Section numbers are permanent IDs assigned once and never reused or renumbered — a number's home file can change over time but the number itself doesn't.
+
+**Nothing is currently outstanding here** — §1 and §2, the only sections opened so far, are both resolved and live in the archive linked above.
+
+CSV columns: `section` (matches `###` below) · `section_title` · `status` (`Resolved` / `Unresolved` / `Won't fix` / `Info — no action needed`) · `citation` (`document.citation_id`) · `title` · `page` (1-indexed) · `seal_reported` (what the VLM's self-report said) · `seal_actual` (what direct visual inspection of the rendered page confirms) · `issue` · `resolution` · `notes`.

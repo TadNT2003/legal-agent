@@ -21,7 +21,7 @@ CSV columns: `section` (matches `###` below) · `section_title` · `status` (`Re
 
 ## At a glance
 
-Every issue below falls into one of three categories currently represented here, by where the defect actually lives. (A fourth category, **Parser bugs**, has no fully-outstanding members right now — every parser-bug section that reached `✅ Resolved` moved to the resolved archive; §12 and §17 below started as parser-bug audits but are filed here under their still-open residual instead.)
+Every issue below falls into one of four categories currently represented here, by where the defect actually lives. (A fifth category, **Parser bugs**, has no fully-outstanding members right now — every parser-bug section that reached `✅ Resolved` moved to the resolved archive; §12 and §17 below started as parser-bug audits but are filed here under their still-open residual instead.)
 
 ### Source data quality issues — vbpl.vn's own served/scraped data is wrong, inconsistent, garbled, or mislabeled
 
@@ -37,6 +37,7 @@ Nothing our code chose wrong — the underlying page, DOM, or digitized text its
 | [23](#23-tier-5-backfill-to-2015-found-one-more-wrong-legislationdate-duplicate-page-same-shape-as-2122) | One more wrong-`legislationDate` duplicate page (~7 years off), same shape as §21/§22; confirmed Nghị quyết của Chính phủ absent from vbpl.vn's sitemap for 2009–2024 | ✅ Resolved for the offline catalog — ⚠️ unaudited against production | 1 confirmed | None yet — tier 5's 2015–2019 range not synced by `crawl/`; found and fixed only in the offline catalog pass |
 | [24](#24-tier-5-backfill-to-2010-found-a-bogus-placeholder-legislationdate-no-duplicate-page-to-fall-back-on-this-time--plus-a-transient-vbplvn-502-outage-mid-fetch) | A bogus placeholder `legislationDate` with no duplicate page to fall back on; plus a transient vbpl.vn 502 outage mid-fetch (recovered, not a block) | ✅ Resolved for the offline catalog — ⚠️ unaudited against production | 1 confirmed | None yet — tier 5's 2010–2014 range not synced by `crawl/`; found and fixed only in the offline catalog pass |
 | [25](#25-tier-8-backfill-to-2015-found-the-same-corruption-shapes-as-21-at-a-new-scale-plus-3-citation-digit-drop-mislabels-initially-mistaken-for-genuine-collisions) | Same §21 corruption shapes at 2015–2019 scale, a new BNV placeholder-date pattern, a today's-date artifact, and 3 citation-digit-drop mislabels initially mistaken for genuine collisions | ✅ Resolved for the offline catalog — ⚠️ unaudited against production | 7 unmapped-code cases, 7 wrong/placeholder-date cases, 3 digit-drop mislabels | None yet — tier 8's 2015–2019 range not synced by `crawl/`; found and fixed only in the offline catalog pass |
+| [26](#26-tier-6-backfill-to-2010-found-vbplvns-waf-blocking-a-realistic-user-agent-3-corruption-artifacts-duplicated-into-the-title-field-itself-plus-5-issuing_body-mis-attributions) | vbpl.vn's WAF blocks a realistic browser-style User-Agent on document pages (plain `Mozilla/5.0` gets through); 3 citation-corruption cases where the artifact was duplicated into the title text itself, not just the citation field; 4 wrong-date cases; 5 `issuing_body` mis-attributions (see §5) | ✅ Resolved for the offline catalog — ⚠️ unaudited against production | 7 duplicate-page exclusions, 4 wrong-date fixes, 10 citation-format normalizations (5 issuing_body fixes tracked under §5) | None yet — tier 6's 2010–2019 range not synced by `crawl/`; found and fixed only in the offline catalog pass |
 
 ### Crawler client & backfill tooling bugs — Playwright automation, request/exception handling, ad-hoc scripts
 
@@ -55,6 +56,14 @@ Bugs in `DocumentRepository`/`DocumentNodeRepository`, the schema/migrations, or
 | [11](#11-server-crashed-and-self-recovered-repeatedly-during-the-tier-5-pass) | Dev server died mid-batch and self-recovered (new PID) 6 times over ~2,000 docs — cause undiagnosed | ⚠️ Unresolved | 0 (every occurrence recovered cleanly on retry) | None directly; wasted retries, ~30–60s pause each time |
 | [12](#12-duplicate-document_node-paths--phase-0-of-the-opensearch-projector-plan-three-distinct-causes) | Duplicate `document_node` paths — all three original parsing causes (12a/12b/12c) are resolved (moved to the archive); this entry tracks only the still-open database-race footnote | ⚠️ Unresolved footnote | 3 confirmed | Resolved individually each time by a single non-overlapping re-sync |
 
+### Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
+
+Not a code bug at all — the crawl pipeline behaves correctly given what the network handed it. Tracked here anyway because it silently changes what a `crawl/citation` cascade run actually exercises, and it's easy to misdiagnose as a code regression if you don't already know a given host is blocked.
+
+| # | Issue | Status | Docs | DB impact |
+| --- | --- | --- | --- | --- |
+| [27](#27-vbplvn-blocks-outbound-requests-from-some-container-dev-environments-real-playwright-included-while-congbaovanban-stay-reachable) | vbpl.vn's WAF returns 403 to every request from some environments (confirmed on a sandboxed dev container) — not user-agent-based, and not a Playwright-specific quirk | ⚠️ Unresolved / environment-dependent, not fixable from this codebase | 0 rows corrupted — every citation still resolves correctly via the existing congbao→vanban cascade fallback | None — `DocumentSyncCascadeService` already treats a source *throwing* as a fall-through, not a hard failure, so this degrades gracefully by design |
+
 ---
 
 ## Source data quality issues — vbpl.vn's own served/scraped data is wrong, inconsistent, garbled, or mislabeled
@@ -65,7 +74,7 @@ Every section below has a root cause on vbpl.vn's side, not ours — confirmed e
 
 |                         |                                                                                                                                                                               |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | ⚠️ Partially resolved — fixed for the 2 tiers found (2026-07-31); tiers 4–7 share the same risk shape and haven't been audited                                            |
+| **Status**        | ⚠️ Partially resolved — fixed for the 2 tiers found (2026-07-31); confirmed materializing in tier 6 too (2026-09-04, offline catalog only — see §26); tiers 4, 5, 7 still unaudited                                            |
 | **Found**         | Postgres tier audit (Luật/Bộ luật); recurred in the tier-3 (Pháp lệnh) 100-document pass                                                                                 |
 | **Docs affected** | 5 confirmed — 3 tier 2, 2 tier 3                                                                                                                                             |
 | **DB impact**     | `document.issuing_body` legally impossible for the 5 confirmed rows; the same corruption could be silently sitting in already-indexed tier 4–7 documents today, undetected |
@@ -74,7 +83,9 @@ Every section below has a root cause on vbpl.vn's side, not ours — confirmed e
 
 **Fix:** `correctQuocHoiIssuingBody` (`vbpl.parser.ts`), called from `parseAttributes`. `Luật`/`Bộ luật`/`Pháp lệnh` are corrected unconditionally (only one legal issuer exists for those types); ambiguous `Nghị quyết` is corrected only when its citation carries the issuing body's own numbering pattern. `computeContentVersion` now hashes `issuingBody` too, so the correction can't be silently swallowed by an otherwise-unchanged re-sync.
 
-**Not yet audited — same single-mandated-issuer shape, may already be silently wrong in the DB:** tier 4 (Lệnh/Quyết định → Chủ tịch nước), tier 5 (Nghị định/Nghị quyết → Chính phủ), tier 6 (Quyết định → Thủ tướng Chính phủ), tier 7 (Nghị quyết → HĐTP TANDTC). Tiers 8–9 (Thông tư) legitimately vary per issuer, so this guard pattern doesn't directly transfer there.
+**Not yet audited — same single-mandated-issuer shape, may already be silently wrong in the DB:** tier 4 (Lệnh/Quyết định → Chủ tịch nước), tier 5 (Nghị định/Nghị quyết → Chính phủ), tier 7 (Nghị quyết → HĐTP TANDTC). Tiers 8–9 (Thông tư) legitimately vary per issuer, so this guard pattern doesn't directly transfer there.
+
+**Tier 6 confirmed** by the offline-catalog tier-6 backfill to 2010 (§26): 5 of 597 raw records carried `legislationPassedBy.name: "Chính phủ"` instead of the legally correct "Thủ tướng Chính phủ" — corrected unconditionally for the offline catalog (same single-issuer rule as `Luật`/`Bộ luật`/`Pháp lệnh` above), but this only fixes `docs/legal-document-catalog.json`; tier 6 rows already synced to Postgres (if any) haven't been checked.
 
 **Example:** `149/2025/QH15` — corrected "Bộ Tài chính" → "Quốc hội". `11/2016/UBTVQH13` — corrected "Quốc hội" → "Uỷ ban Thường vụ Quốc hội".
 
@@ -255,6 +266,40 @@ Both cases underscore that a duplicate-citation group with genuinely different c
 
 ---
 
+### 26. Tier-6 backfill to 2010 found vbpl.vn's WAF blocking a realistic User-Agent, 3 corruption artifacts duplicated into the title field itself, plus 5 `issuing_body` mis-attributions
+
+|                         |                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved for the offline catalog — ⚠️ unaudited against production (tier 6's 2010–2019 range has not been synced via `crawl/url`) |
+| **Found**         | 2026-09-04, extending the offline `docs/legal-document-catalog.json` tier-6 range from 2020–2026 back to 2010–2019 — 597 raw candidates (Quyết định của Thủ tướng Chính phủ, identified by sitemap slugs matching `/van-ban/chi-tiet/quyet-dinh-so-<num>-<year>-qd-ttg-`, not a bare `qd-ttg` substring match — that also matches hundreds of *other* documents whose title merely cites a QĐ-TTg, e.g. a Thông tư or a văn bản hợp nhất) |
+| **Docs affected** | 7 duplicate-page exclusions, 4 wrong-date fixes, 10 citation-format normalizations; 5 `issuing_body` mis-attributions tracked under §5; 597 → 590 after all fixes and dedup |
+| **DB impact**     | None yet — this range has not been synced by `crawl/`; found only in the offline catalog pass |
+
+**A new tooling issue, not a source-data one: vbpl.vn's WAF blocks a realistic browser-style `User-Agent` on document detail pages.** The first fetch attempt (597 requests, a full Chrome-style UA string) got HTTP 403 on every single request — 0 successes. Re-running with a bare `User-Agent: Mozilla/5.0` (no other headers) succeeded on all 597. Confirmed via a paired `curl` test on the same URL: `-A "Mozilla/5.0"` alone → 200, `-A "<full Chrome UA>" -H "Accept: text/html"` → 403. The underlying rule is unconfirmed (fingerprint on the specific "realistic modern browser" UA/header combination, or on the `Accept` header specifically) but the practical fix is simple: keep the raw-HTTP catalog-building fetches on a minimal, deliberately non-browser-like UA. Doesn't affect `VbplClientService` itself (already goes through a real Playwright browser, not a bare `fetch`).
+
+**3 duplicate-page cases where the corruption artifact was duplicated into the scraped title text itself, not just the citation field** — a variant of the §21 stray-punctuation shape not seen before:
+- `01/2012/QĐ-TTg` (id `27953`, clean) vs. id `134482`, whose citation read `"01/2012/QĐ- TTg"` (stray space after the hyphen) — and its `title` read "...số 01/2012/QĐ- TTg..." with the same stray space baked into the title text, not just the structured citation field. Same enactment date on both. Excluded id `134482`.
+- `30/2019/QĐ-TTg` (id `139086`, clean, title starts "Ban hành Quy chế...") vs. id `139253`, whose citation read `"30/2019/QĐ-TTg."` (trailing period) and whose title both dropped the "Ban hành" lead-in and carried the same trailing period. Same enactment date. Excluded id `139253`.
+- `23/2019/QĐ-TTg` (id `136303`, clean) vs. id `181652`, whose citation read `"'23/2019/QĐ-TTg"` (stray leading apostrophe) with the identical apostrophe duplicated into the title. Same enactment date. Excluded id `181652`.
+
+Each case only surfaced *after* citation normalization (trim/collapse whitespace, strip stray leading/trailing punctuation, normalize `QĐ-TTG`→`QĐ-TTg` casing) — before normalization the corrupted and clean citations looked like two different citation strings, not a duplicate-citation group, so a naive raw-string dedup would have kept both.
+
+**Plus one ordinary duplicate-page pair with a wrong date, same shape as §21/§23/§25:** `10/2017/QĐ-TTg` had 4 raw pages — 3 dated `2017-04-03`, 1 (id `121366`) dated `2017-04-04`. WebSearch (travinh.gov.vn, thuvienphapluat.vn, tulieuvankien.dangcongsan.vn) confirmed the real enactment date is 2017-04-03. Excluded id `121366` plus 2 of the 3 correctly-dated copies (kept id `121364`). Also `45/2012/QĐ-TTg` — 2 identical pages, same date; kept id `30366`, excluded `30371`.
+
+**4 wrong-`legislationDate` cases, all confirmed via WebSearch (no duplicate page to fall back on for any of them) — same "wrong/placeholder date" shape as §23–§25:**
+- `01/2014/QĐ-TTg` (id `32939`) — scraped `2013`, real date 2014-01-01 (thuvienphapluat.vn, luatvietnam.vn, moj.gov.vn). Fixed via `YEAR_FIX_BY_ID`.
+- `09/2015/QĐ-TTg` (id `113113`) — scraped `2001-06-21`, a bogus placeholder date on the same yellow year 2001 bucket noted in earlier passes; real date 2015-03-25 (moha.gov.vn, caselaw.vn). Fixed via `YEAR_FIX_BY_ID`.
+- `41/2017/QĐ-TTg` (id `124943`) — scraped `2015`, real date 2017-09-15 (evn.com.vn, lawnet.vn). Fixed via `YEAR_FIX_BY_ID`.
+- `50/2017/QĐ-TTg` (id `136456`) — scraped `2016`, real date 2017-12-31 (thuvienphapluat.vn, caa.gov.vn). Fixed via `YEAR_FIX_BY_ID`.
+
+**10 citation-format normalizations, all cosmetic (no ambiguity, no WebSearch needed):** 6 cases of all-caps `QĐ-TTG` suffix normalized to `QĐ-TTg`; 1 stray space before the slash (`"01 /2017/QĐ-TTg"`); 1 stray space inside the suffix (`"01/2012/QĐ- TTg"`, one of the two copies in the duplicate-page case above); 1 trailing period; 1 leading apostrophe (the other two duplicate-page cases above). No Cyrillic-homoglyph corruption found anywhere in this batch (unlike §21/§22's tier-8/9 findings) — plausible given tier 6's citation suffix is fixed to a single code (`TTg`), unlike tier 8/9's many ministry codes.
+
+**5 `issuing_body` mis-attributions** — tracked under §5 rather than duplicated here in full, since it's the same single-mandated-issuer shape, not a new one; see §5's tier-6 update.
+
+**Verification:** 597 raw records fetched (0 fetch failures after the UA fix), 590 after all fixes, exclusions, and dedup. Citation-embedded year cross-checked against `issuing_year` for all 590 — 0 mismatches. 0 collisions against the rest of the catalog (11,019 pre-existing records).
+
+---
+
 ## Crawler client & backfill tooling bugs — Playwright automation, request/exception handling, ad-hoc scripts
 
 Bugs in `VbplClientService` (browser automation, search, tab/attribute extraction) or one-off backfill scripts — outside the structural parser, not a source-data problem.
@@ -313,6 +358,30 @@ Bugs in `DocumentRepository`/`DocumentNodeRepository`, the schema/migrations, or
 **The three original parsing causes (12a — repeated-header annexes, 12b — table-data-as-Khoản misreads, 12c — quoted-replacement-text renumbering) are resolved, and their full narrative — plus the `dedupeOrdinal` backstop mechanism they all built on — now lives in [`law-index-resolved-documents.md`](law-index-resolved-documents.md), not here.** That audit's spinoff sections are archived there too: a repository-layer `đ`-stripping bug ([§13](law-index-resolved-documents.md#13-sanitizeordinalforltree-silently-stripped-the-vietnamese-letter-đ--a-repository-layer-bug-not-a-parser-one)), a missing-FK-index performance bug ([§14](law-index-resolved-documents.md#14-missing-indexes-on-document_nodedocument_reference-fk-columns-made-every-syncnodes-delete-an-ocorpus-size-operation)), vbpl.vn's own amendment-annotation DOM duplication ([§15](law-index-resolved-documents.md#15-vbplvns-điều-khoản-được-sửa-đổi-bổ-sung-amendment-annotation-rendering-duplicates-and-reorders-khoản-content--a-5th-distinct-cause-of-the-12-symptom-found-via-the-opensearch-projector)), and an NFD/NFC Unicode mismatch ([§16](law-index-resolved-documents.md#16-some-documents-scraped-text-is-unicode-nfd-instead-of-nfc-silently-breaking-every-diacritic-pattern-match)). 12c's own further extension ([§7](law-index-resolved-documents.md#7-quoted-multi-khoản-replacement-text-mis-nested), quoted multi-Khoản replacement text) is archived there as well. The one spinoff that stayed here is the parser-fixable "nested-list-restart" bucket, [§17](#17-a-root-level-điềuchương-whose-ordinal-duplicates-an-existing-sibling-is-a-duplicatedre-attached-block-not-a-genuine-collision--partial-fix-for-the-nested-list-restart-bucket) — it still carries its own open residual.
 
 **Still open — a database-layer race, not a parser bug:** `syncNodes()` does a plain `delete` followed by a recursive `insert` with no transaction wrapping the two and no lock against a second concurrent call for the same `documentId`. Confirmed live 3 times during the original Phase 0 backfill (`104/2026/NĐ-CP`, `31/2008/NQ-CP`, `29/NQ-CP` — each resolved individually by a single non-overlapping re-sync). No server-side fix applied — avoid overlapping `force=true` retries for the same document until this is closed with a lock or `ON CONFLICT`-safe upsert.
+
+---
+
+## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
+
+### 27. vbpl.vn blocks outbound requests from some container/dev environments — real Playwright included — while congbao/vanban stay reachable
+
+|                         |                                                                                                                                                                                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Status**        | ⚠️ Unresolved / environment-dependent — not something this codebase can fix                                                                                                                                                                                                                    |
+| **Found**         | Running the tier-1/tier-2 catalog evaluation batch (`docker-compose.test.yml` stack) from a sandboxed dev container                                                                                                                                                          |
+| **Docs affected** | 0 corrupted — every citation in the evaluation batch still resolved correctly via the cascade's fallback sources                                                                                                                                                      |
+| **DB impact**     | None                                                                                                                                                   |
+
+**Root cause:** vbpl.vn's own WAF returns a bare `403 Forbidden` (a Chinese-CDN-style block page, not vbpl.vn's own error page) for **every** request from this environment's outbound IP — confirmed at every layer, ruling out a user-agent or bot-fingerprint check:
+- Plain `curl` to `https://vbpl.vn/` and `https://vbpl.vn/sitemap.xml` — 403, with and without a realistic browser `User-Agent` header.
+- A real headless Chromium launched via Playwright (the exact mechanism `VbplClientService` uses in production) navigating to `https://vbpl.vn/van-ban/trung-uong` — also 403, confirmed both from a bare `mcr.microsoft.com/playwright` container and from the actual built `server` image.
+- `congbao.chinhphu.vn` and `vanban.chinhphu.vn` — both return a clean `200` from the same environment, same network path, same outbound IP. The block is specific to vbpl.vn's own WAF/CDN, not a general outbound restriction on this environment.
+
+This is an IP-reputation/geographic block on vbpl.vn's side, not a code defect — and per this project's own stance on website access controls, this is not something to work around (no proxying, no IP rotation, no fingerprint evasion attempted or recommended).
+
+**Why this didn't corrupt the evaluation:** `DocumentSyncCascadeService.syncByCitation` already treats a source that *throws* (a real outage) as a fall-through to the next source, not a terminal failure — see this file's own architecture notes and `document-sync-cascade.service.ts`'s doc comment. Every citation in the tier-1/tier-2 evaluation batch that vbpl.vn 403'd on cascaded cleanly to congbao.chinhphu.vn, then vanban.chinhphu.vn, exactly as designed. The practical effect for that run: 81/81 citations hit a real vbpl.vn error on every attempt (never a clean "not found"), so the *entire* evaluation batch was effectively exercising the congbao/vanban fallback path and `document-processor`'s OCR handoff (vanban's attachments unconditionally require it) rather than vbpl.vn's own server-rendered text — worth knowing when interpreting that evaluation's results, since it says nothing about vbpl.vn-sourced document quality specifically.
+
+**Practical implication for anyone running a scrape/backfill pass:** before assuming vbpl.vn-sourced sync failures are a code regression, confirm the environment can actually reach vbpl.vn at all (`curl -o /dev/null -w '%{http_code}' https://vbpl.vn/`) — a 403 here means every single citation will silently fall through to congbao/vanban for that entire run, not that something broke. Not diagnosed further here: whether this is a stable IP-range block (this environment specifically) or a broader, intermittent WAF policy — that would need testing from other candidate deployment environments to characterize.
 
 ---
 
