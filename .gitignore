@@ -12,7 +12,6 @@ test-data/
 # Local files
 .playwright-mcp/
 .vscode/
-.vscode/settings.json
 
 # Logs
 *.log
