@@ -848,7 +848,32 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue; // dropped — signature/routing block, see FOOTER_START_PATTERN
     }
 
-    if (FOOTER_START_PATTERN.test(line) || SIGNATURE_TITLE_PATTERN.test(line)) {
+    // Gated on real structural content already having been opened
+    // (roots/stack non-empty) — confirmed live on 16/2013/QĐ-TTg and, by
+    // extension, effectively every Quyết định của Thủ tướng Chính phủ
+    // (tier-5/6 evaluation, 2026-09-08): SIGNATURE_TITLE_PATTERN's "THỦ
+    // TƯỚNG(\s+CHÍNH\s+PHỦ)?" alternative — meant to catch the CLOSING
+    // "(signed) Thủ tướng" line above the signer's name — matches equally
+    // well against the document's own LETTERHEAD line 1 ("THỦ TƯỚNG CHÍNH
+    // PHỦ"), which precedes any real content. Without this gate, line 1
+    // alone flips inFooter true before a single Chương/Điều is ever seen,
+    // so the immediately-following Quốc hiệu line ("CỘNG HÒA XÃ HỘI CHỦ
+    // NGHĨA VIỆT NAM") then matches ANNEX_RESTART_PATTERN's first
+    // alternative and reopens everything — the ENTIRE real body, Chương/
+    // Điều headings included — as one opaque phu_luc node's raw text,
+    // which Gate 3 then rejects outright ("0 Điều node found"). Luật/Nghị
+    // quyết (letterhead "QUỐC HỘI") and Nghị định (letterhead "CHÍNH PHỦ"
+    // alone, no "THỦ TƯỚNG" prefix) never collide with this pattern, which
+    // is why the tier-1/2 evaluation never surfaced it. A genuine closing
+    // signature line can only legitimately follow real substantive
+    // content, so requiring at least one structural node first cleanly
+    // separates "top of document" from "true closing signature" without
+    // having to enumerate every possible letterhead phrase.
+    const hasOpenedStructuralContent = stack.length > 0 || roots.length > 0;
+    if (
+      hasOpenedStructuralContent &&
+      (FOOTER_START_PATTERN.test(line) || SIGNATURE_TITLE_PATTERN.test(line))
+    ) {
       inFooter = true;
       inTable = false;
       inHtmlTable = false;

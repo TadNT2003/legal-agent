@@ -32,6 +32,7 @@
 | [13](#13-cross-reference-sentence-line-wraps-onto-a-line-starting-with-điều-n) | Cross-reference sentence line-wraps onto a line starting with "Điều N" | ✅ Handled | `107/2016/QH13` |
 | [14](#14-resolution-body-with-no-điều-wrapper-at-all) | Resolution body with no `Điều` wrapper at all | ⚠️ Known gap | `263/2025/QH15` |
 | [15](#15-annex-title-vocabulary-didnt-cover-biểu-thuế) | Annex title vocabulary didn't cover "Biểu thuế" | ✅ Handled | `107/2016/QH13` |
+| [16](#16-signature-title-pattern-matched-a-quyết-địnhs-own-letterhead-instead-of-a-closing-signature) | `SIGNATURE_TITLE_PATTERN` matched a Quyết định's own letterhead instead of a closing signature | ✅ Handled | `16/2013/QĐ-TTg` |
 
 ---
 
@@ -238,3 +239,20 @@ A second annex-title shape, distinct from #5: this Luật's tariff-schedule appe
 **Fix:** added `Biểu\s+thuế\s*.{0,40}` as a new alternative in `ANNEX_RESTART_PATTERN`. Deliberately *not* reusing the same alphanumeric-code suffix shape as the `QCVN`/`TCVN`/`Biểu số` alternatives (`[\dA-ZĐ][\dA-ZĐ.:/-]*`) — these tariff titles are full Vietnamese phrases (`"... ƯU ĐÃI ĐẶC BIỆT"`), not codes, so the generic capped-trailing-text shape already used by `TABLE_HEADER_PATTERN` elsewhere in this file fits better.
 
 **Re-verified 2026-08-17:** re-parsing the same fixed transcript recovered a single `phu_luc` node (40,285 chars) spanning the complete tariff schedule through to the document's true final line, cleanly separated from the now-correctly-recovered `Điều 7`–`Điều 22`. All 53 existing parser tests still pass (`npm test -- document-node.parser`).
+
+---
+
+## 16. `SIGNATURE_TITLE_PATTERN` matched a Quyết định's own letterhead instead of a closing signature
+
+| | |
+| --- | --- |
+| **Status** | ✅ Handled |
+| **Pattern** | `SIGNATURE_TITLE_PATTERN`, `document-node.parser.ts:219` |
+| **Example** | `16/2013/QĐ-TTg` — 1 opaque `phu_luc` node (whole document) → 3 `chuong` nodes, `dieu`/`khoan` correctly nested |
+| **Found** | 2026-09-08, tier-5/tier-6 pipeline evaluation (100% of that sample's tier-6 "cấu trúc lạ" rejects) — [`law-index-resolved-documents.md` §28](law-index-resolved-documents.md#28-signature_title_pattern-collided-with-a-quyết-định-của-thủ-tướng-chính-phủs-own-letterhead-line-1--effectively-every-tier-6-document-affected) |
+
+Every Quyết định của Thủ tướng Chính phủ's letterhead (line 1 of the document) reads exactly `"THỦ TƯỚNG CHÍNH PHỦ"` — an exact match for `SIGNATURE_TITLE_PATTERN`'s `"THỦ TƯỚNG(\s+CHÍNH\s+PHỦ)?"` alternative, which was written to catch the *closing* "(signed) Thủ tướng" line instead. With no positional check, line 1 alone flipped `inFooter` true before a single Chương/Điều was ever parsed; the very next line (the standard Quốc hiệu header, `"CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"`) then matched `ANNEX_RESTART_PATTERN`'s first alternative (see #5 above) and reopened the entire real body — Chương/Điều headings included — as one opaque `phu_luc` node. Gate 3 rejected the result outright (`"0 Điều node found"`), even though the underlying OCR text was clean and correctly transcribed every `Điều N.` heading (confirmed via a direct, parser-independent `document-processor` `/extract` call on the same source PDF). Nghị định (letterhead `"CHÍNH PHỦ"` alone) and Luật/Nghị quyết (letterhead `"QUỐC HỘI"`) never collide with this pattern, which is why this was invisible to every prior evaluation pass and hit tier 6 specifically.
+
+**Fix:** `FOOTER_START_PATTERN`/`SIGNATURE_TITLE_PATTERN` detection is now gated on at least one real structural node already being open (`stack.length > 0 || roots.length > 0`) — a genuine closing signature can only legitimately follow real substantive content, so this separates "top of document" from "true closing signature" for any current or future letterhead/signature-title collision, without enumerating specific phrases.
+
+**Verified:** 1 new parser test reproducing the exact letterhead-then-signature shape; 71/71 parser tests and 761/761 full server suite pass. Confirmed end-to-end against the real `test-legal-agent` stack: all 16 of the sample's affected citations re-synced with `force: true` after rebuilding the `server` image — 16/16 now reach `index_scope: 'full'` (was 0/16).

@@ -218,6 +218,44 @@ describe('parseDocumentBody', () => {
     );
   });
 
+  it('does not mistake the document\'s own "THỦ TƯỚNG CHÍNH PHỦ" letterhead (line 1) for a closing signature block, confirmed against real vanban.chinhphu.vn OCR output (Quyết định 16/2013/QĐ-TTg)', () => {
+    // Before the fix: SIGNATURE_TITLE_PATTERN's "THỦ TƯỚNG(\s+CHÍNH\s+PHỦ)?"
+    // alternative matched line 1 (the letterhead, not a signature), flipping
+    // inFooter true before any Chương/Điều was ever seen. The very next
+    // line ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", the standard Quốc hiệu
+    // line) then matched ANNEX_RESTART_PATTERN and reopened everything —
+    // Chương I/Điều 1 included — as one opaque phu_luc node, so Gate 3
+    // rejected the whole document as "0 Điều node found" even though real
+    // Chương/Điều structure was present the entire time. Tier-5 (Nghị định,
+    // letterhead "CHÍNH PHỦ" alone) and tier-1/2 (Luật/Nghị quyết,
+    // letterhead "QUỐC HỘI") never collide with this pattern.
+    const fullText = [
+      'THỦ TƯỚNG CHÍNH PHỦ',
+      'Số: 16 /2013/QĐ-TTg',
+      'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+      'Độc lập - Tự do - Hạnh phúc',
+      'QUYẾT ĐỊNH',
+      'Về việc mua, bán vàng miếng trên thị trường trong nước',
+      'Chương I',
+      'QUY ĐỊNH CHUNG',
+      'Điều 1. Phạm vi điều chỉnh và đối tượng áp dụng',
+      'Quyết định này điều chỉnh hoạt động mua bán vàng miếng.',
+      'Nơi nhận:',
+      '- Thủ tướng, các Phó Thủ tướng Chính phủ;',
+      'THỦ TƯỚNG',
+      'Nguyễn Tấn Dũng',
+    ].join('\n');
+
+    const [chuong] = parseDocumentBody(fullText);
+    expect(chuong).toMatchObject({ nodeType: 'chuong', ordinal: '1' });
+    expect(chuong.children).toHaveLength(1);
+    expect(chuong.children[0]).toMatchObject({
+      nodeType: 'dieu',
+      ordinal: '1',
+      textContent: 'Quyết định này điều chỉnh hoạt động mua bán vàng miếng.',
+    });
+  });
+
   it('does not adopt a parenthetical "(Kèm theo ...)" cross-reference line as a Phụ lục heading, confirmed against real vbpl.vn output (Thông tư 05/2026/TT-BNG)', () => {
     const fullText = [
       'Phụ lục',
