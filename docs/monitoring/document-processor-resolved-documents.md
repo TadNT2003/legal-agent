@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | [1](#1-seal-self-report-misclassifies-a-seal-that-only-overlaps-the-signer-title-block-as-content) | VLM seal self-report says `CONTENT` for a seal that visually (and by the model's own successful transcription) only overlaps the signer's title block and signature | 1 confirmed | Fixed by prompt Revision 1 |
 | [2](#2-seal-self-report-says-content-for-a-faint-seal-that-never-actually-touches-any-letter) | VLM seal self-report says `CONTENT` for a faint/partial seal impression positioned near a heading, whose ink never actually crosses any letterform | 2 confirmed | Fixed by prompt Revision 2 |
+| [3](#3-seal-self-report-correctly-flags-content-for-a-seal-genuinely-overlapping-a-phụ-lụcs-content-area) | VLM seal self-report says `CONTENT` for a seal on a Phụ lục title page — flagged as a candidate false positive, confirmed correct on closer inspection | 1 confirmed correct (not a misfire) | No fix needed |
 
 ---
 
@@ -52,3 +53,17 @@
 **Verified:** re-ran all 9 known cases (both false positives from this section, the §1 false positive, and all 6 genuine `CONTENT` cases) against the revised prompt in one pass — 9/9 correct, zero regressions.
 
 **DB impact:** neither `176/2025/QH15` nor `01/2026/QH16` had been re-synced through the full pipeline as of this fix (verified via a standalone script only) — both still sat as `index_scope: 'metadata_only'` in the test stack's Postgres pending a `force: true` re-sync.
+
+## 3. Seal self-report correctly flags `CONTENT` for a seal genuinely overlapping a Phụ lục's content area
+
+**Status: ✅ Info — no action needed.** Raised as a candidate (not yet confirmed either way) in [`docs/report/2026-09-10-document-processor-evaluation.md` §7](../report/2026-09-10-document-processor-evaluation.md#7-seal-classification-edge-case-investigated-342014qđ-ttg-p7-confirmed-correct-not-a-false-positive) during the tier-5/tier-6 catalog evaluation; this entry records the follow-up that closed it.
+
+**Example:** `34/2014/QĐ-TTg` (Quyết định số 34/2014/QĐ-TTg Quy định Tiêu chuẩn xã, phường, thị trấn phù hợp với trẻ em), page 7 of 10 — the Phụ lục's own title page.
+
+**What happened:** the page's "giáp lai" boundary stamp (a national-emblem seal deliberately stamped across the boundary between a Quyết định and its Phụ lục, certifying continuity and preventing page substitution) sits at the top of the page, near the Phụ lục's title heading (`"TIÊU CHÍ ĐÁNH GIÁ..."`) and the table immediately below it. A first look at a normal-resolution full-page render suggested the seal touched only the title heading — not any Điều/Khoản/Điểm text or table cell — which would have made `[[SEAL:CONTENT]]` a misclassification under the prompt's own narrowed `CONTENT` definition (see [§1](#1-seal-self-report-misclassifies-a-seal-that-only-overlaps-the-signer-title-block-as-content)/[§2](#2-seal-self-report-says-content-for-a-faint-seal-that-never-actually-touches-any-letter) above). This fell short of the letter-level confidence bar §1/§2 were held to (a 5–8x zoomed crop), so it was logged as an open candidate rather than a confirmed misfire.
+
+**Resolution: confirmed correct, not a false positive.** Direct inspection of the source PDF (`34-2014.signed.pdf`, page 7 of 10, at 100% zoom) shows the seal's ink genuinely extending into the Phụ lục's own content area, not stopping at the title heading — the initial normal-resolution read understated the overlap. `[[SEAL:CONTENT]]` was correct as reported.
+
+**No fix applied.** Unlike §1/§2, this was never a real misclassification, so `document-processor/app/pipeline/prompt.py` is unchanged. It also does not support adding a "touches a heading, not body text" carve-out alongside `SIGNATURE_ONLY` — the one case that prompted considering it turned out to be genuine content overlap.
+
+**Scope not covered by this entry:** this closes only this one specific page. The tier-5/tier-6 sample's overall seal-over-content rate (85/344, 25%, vs. 8/81/10% for tier-1/2) is still not fully audited — see the evaluation report's §7/§8 for the still-open follow-up.
