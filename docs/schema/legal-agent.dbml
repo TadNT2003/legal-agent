@@ -113,13 +113,27 @@ Enum reference_type {
   explains     [note: 'added post-proposal — distinct relation category from defines_term']
   promulgates  [note: 'added post-proposal — the "công bố" relationship (e.g. a Lệnh của Chủ tịch nước promulgating a Luật); left as an explicitly undecided open question in the original proposal (database-design.md §1a), resolved once vbpl.vn\'s own relation taxonomy was cross-checked']
   defines_term [note: 'giải thích từ ngữ reference — not sourced from vbpl.vn\'s Lược đồ tab today, kept for a future LLM-based definition-extraction use case']
+  consolidates [note: 'văn bản hợp nhất (Điều 65.1) — this document (source) merges the target document into itself. Re-added after being dropped once (see comment below): only the forward direction is ever extractable (a "Văn bản hợp nhất" states in its own text what it merges; the base document being merged can never textually know about a future consolidation), which is fine — the reverse direction was never surfaced structurally even under the old document-level-column design. changeType is always null for this type.']
 }
 // Extended and pruned vs. the original 8-value proposal: `supersedes_partially`
-// and `consolidated_by` were dropped as redundant with
-// document.is_consolidated / document.consolidates_document_id; `guides`,
-// `has_basis`, `explains`, and `promulgates` were added — vbpl.vn tracks each
-// as its own distinct relation category rather than collapsing them into
-// `implements`/nothing the way the original proposal did.
+// was dropped as redundant with the standalone `repeals`/`amends` reference
+// types above; `guides`, `has_basis`, `explains`, and `promulgates` were
+// added — vbpl.vn tracks each as its own distinct relation category rather
+// than collapsing them into `implements`/nothing the way the original
+// proposal did.
+//
+// `consolidated_by` was dropped here once already (as redundant with
+// document.is_consolidated/consolidates_document_id, back when consolidation
+// was resolved via a dedicated vbpl.vn Lược đồ-tab lookup, separate from this
+// table entirely) — then re-added above as `consolidates` (direction-adjusted:
+// the original proposed name read as "this document was consolidated by the
+// target", backwards from the only direction actually extractable) once
+// consolidation moved to LLM extraction over the document's own full text,
+// alongside every other reference_type in this enum
+// (docs/plan/reference-extraction-plan.vi.md). At that point keeping it as a
+// document-level FK/boolean was the one no-longer-justified special case, not
+// a design worth preserving — document.is_consolidated/consolidates_document_id
+// were dropped in the same change (see the document table's own note above).
 
 Enum change_type {
   replace           [note: 'sửa đổi']
@@ -199,11 +213,9 @@ Table document {
   // Lifecycle
   status                    validity_status [note: 'nullable — vbpl.vn omits the "Tình trạng hiệu lực" attribute entirely on some very-recently-issued documents (confirmed live, e.g. Luật Trí tuệ nhân tạo số 134/2025/QH15); an upstream data gap rather than a scrape failure, so the row is still persisted with status = null instead of being rejected']
   index_scope               index_scope [not null, default: 'full', note: 'not in the original proposal — see index_scope enum above']
-  is_consolidated           boolean [not null, default: false, note: 'true if this row is a văn bản hợp nhất (Điều 65.1) rather than an original enactment']
-  consolidates_document_id  uuid    [ref: > document.id, note: 'nullable — set only when is_consolidated = true; points to the original document this row consolidates. Single FK, lossy for a hợp nhất document that merges more than one source (rare but real) — the full raw title list from vbpl.vn\'s "Văn bản hợp nhất" section is kept in raw_source for audit even when only the first resolved match ends up here; a proper many-to-many representation is a follow-up.']
 
   // Content
-  raw_source              jsonb   [note: 'original ingested text/XML, kept for audit and re-parse. Shape: { fullText, scrapedAt, sourceUrl, consolidatesRawTitles, consolidatedIntoRawTitles }.']
+  raw_source              jsonb   [note: 'original ingested text/XML, kept for audit and re-parse. Shape: { fullText, scrapedAt, sourceUrl }.']
   original_document_urls  varchar[] [not null, default: '{}', note: 'not in the original proposal — direct download URLs for vbpl.vn\'s "Văn bản gốc" tab (the scanned original file(s) vbpl.vn itself renders via its PDF viewer for every document). Constructed from the vbpl.vn internal document id plus each file\'s name, not scraped as a literal href. Empty array, not null, when vbpl.vn reports zero files.']
   content_version          varchar [not null, note: 'auto-computed — SHA-256 of fullText + key attribute fields; bumped on any change. Drives cheap re-scrape idempotency today (skip the write if unchanged) and will drive CDC once that pipeline exists.']
 
@@ -213,6 +225,12 @@ Table document {
 
   Note: 'Source-of-truth record for one legal document (Luật, Nghị định, Thông tư, etc). Metadata envelope only — the structural body lives in document_node.'
 }
+// `is_consolidated`/`consolidates_document_id` (booleans/FK for "văn bản hợp
+// nhất") removed — see reference_type.consolidates below. They were single-FK
+// and lossy for a hợp nhất document merging more than one source; dropped in
+// favor of one document_reference row per consolidated source, once
+// consolidation moved from a vbpl.vn Lược đồ-tab lookup to LLM extraction over
+// the document's own full text (docs/plan/reference-extraction-plan.vi.md).
 
 Table document_node {
   // Identification
