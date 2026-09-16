@@ -78,8 +78,10 @@ Enum node_type {
   khoan      [note: 'Khoản — Clause; optional under Điều']
   diem       [note: 'Điểm — Point; optional under Khoản']
   phu_luc    [note: 'Phụ lục — Appendix. Not in the original proposal — added because vbpl.vn documents commonly attach one or more appendices. Always a root-level sibling of the document\'s top-level Chương/Điều nodes, never nested under one; see content_class below for how its content is gated for downstream indexing.']
+  can_cu     [note: 'Căn cứ ban hành văn bản — Điều 62, Nghị định 78/2025/NĐ-CP. The "Căn cứ Hiến pháp...; Căn cứ Luật...;" block immediately after the document title, before the first real Chương/Điều. Not in the original proposal or the first shipped schema — the parser originally dropped every line preceding the first opened structural node (document-node.parser.ts), discovered while designing reference_type=has_basis extraction (docs/plan/reference-extraction-plan.vi.md §6): this block is exactly where has_basis citations live in the source text. Always a root-level node ordered before every Chương/Điều/Phần sibling (an ordinal convention outside the normal phan..diem sequence — see document_node.ordinal below). Detection must gate on document position (nothing structural opened yet), not just the word "Căn cứ" — that word is common in ordinary body prose too (confirmed in docs/vn-legal-document-structure.md\'s own text).']
 }
 // Order and optionality of phan..diem per Điều 63 khoản 1, Nghị định 78/2025/NĐ-CP.
+// can_cu added later, out of that sequence — see its own note above.
 
 Enum content_class {
   normative [note: 'flows into OpenSearch/ChromaDB/Neo4j once those projectors exist — danh mục/bảng/repeal-replacement lists']
@@ -242,7 +244,7 @@ Table document_node {
   node_type     node_type     [not null]
   content_class content_class [note: 'not in the original proposal — only meaningful when node_type = phu_luc, null otherwise; see content_class enum above']
   path          ltree         [not null, note: 'auto-computed materialized path mirroring parent_id, e.g. chuong2.muc1.dieu5.khoan2 — kept only for fast ancestor/descendant queries (GiST-indexed); parent_id wins on any disagreement. No native ltree column type in drizzle-orm 0.45.2 — implemented via a customType escape hatch, and the GiST index (gist_ltree_ops opclass) is hand-added in the migration SQL since drizzle-orm can\'t express that opclass through its index builder.']
-  ordinal       varchar       [not null, note: 'sibling order key; alphanumeric — an inserted amendment appends a letter (e.g. "5a") rather than renumbering siblings, per Điều 69.4, Nghị định 78/2025/NĐ-CP. DEVIATES from docs/database-design.md\'s narrative design, which proposed a separate ordinal_suffix column — the letter suffix is embedded directly in this single field instead (no ordinal_suffix column exists).']
+  ordinal       varchar       [not null, note: 'sibling order key; alphanumeric — an inserted amendment appends a letter (e.g. "5a") rather than renumbering siblings, per Điều 69.4, Nghị định 78/2025/NĐ-CP. DEVIATES from docs/database-design.md\'s narrative design, which proposed a separate ordinal_suffix column — the letter suffix is embedded directly in this single field instead (no ordinal_suffix column exists). A root-level can_cu node uses "0" — outside the normal phan..diem numbering, sorting before every real Chương/Điều/Phần sibling.']
   label         varchar       [not null, note: 'e.g. "Điều 5" — always present regardless of node_type']
   heading       varchar       [note: 'required for phan/chuong/muc/tieu_muc/dieu per Điều 63.3; null for khoan/diem']
 
@@ -260,7 +262,7 @@ Table document_node {
     path [type: gist, note: 'ltree GiST index (gist_ltree_ops) — enables path <@ / @> ancestor-descendant queries without recursion. Hand-added in migration SQL, not expressible via drizzle-orm\'s index builder.']
   }
 
-  Note: 'One row per structural unit at ANY level (Phần/Chương/Mục/Tiểu mục/Điều/Khoản/Điểm/Phụ lục) — not a fixed one-row-per-Điều model. Only Điều is mandatory; every other level is optional (Điều 63.1, Nghị định 78/2025/NĐ-CP). A phu_luc node is always root-level and, once opened, does not itself get parsed into further structural children — its whole body is flat text_content on that one row. Built by document-node.repository.ts::syncNodes() as a full delete-and-reinsert per document, gated by document.content_version the same way document-level writes are.'
+  Note: 'One row per structural unit at ANY level (Căn cứ/Phần/Chương/Mục/Tiểu mục/Điều/Khoản/Điểm/Phụ lục) — not a fixed one-row-per-Điều model. Only Điều is mandatory; every other level is optional (Điều 63.1, Nghị định 78/2025/NĐ-CP). A phu_luc node is always root-level and, once opened, does not itself get parsed into further structural children — its whole body is flat text_content on that one row; a can_cu node behaves the same way (see node_type above). Built by document-node.repository.ts::syncNodes() as a full delete-and-reinsert per document, gated by document.content_version the same way document-level writes are — or, once the rebuild endpoint exists (docs/plan/reference-extraction-plan.vi.md §6b), forced regardless of content_version to apply a parser-only change retroactively.'
 }
 
 // ============================================================
@@ -274,10 +276,12 @@ Table document_reference {
   // Source — a reference may originate from a whole document or one specific node
   source_document_id uuid [ref: > document.id,      note: 'nullable — set for document-level references, e.g. this Luật replacing that Luật in its điều khoản thi hành']
   source_node_id      uuid [ref: > document_node.id, note: 'nullable — set for node-level references, e.g. one Khoản amending another. Schema-only: no logic populates this yet — citation-to-specific-node resolution (parsing "khoản 2 Điều 5 của ..." out of relation raw text down to an exact document_node row, not just the whole document) is a separate, larger feature than the document_node tree itself.']
+  source_citation     varchar [note: 'nullable — the citing document\'s own citation_id, denormalized onto the row. Added while designing Stage C (docs/plan/reference-extraction-plan.vi.md §3) — reference-extraction.service.ts\'s extractAndPersist(documentId, ownCitationId, fullText) already threads ownCitationId through as a parameter with nowhere to persist it. Business rationale and exact write/read usage still pending a fuller Stage C flow design as of this note.']
 
   // Target — same nullable-pair pattern
   target_document_id uuid [ref: > document.id,      note: 'nullable']
   target_node_id      uuid [ref: > document_node.id, note: 'nullable — same schema-only caveat as source_node_id']
+  target_citation     varchar [note: 'nullable — the LLM\'s own normalized citation guess for the target (distinct from raw_citation_text below, which is the as-written text). Today Stage C\'s targetCitation candidate field is used only transiently to look up target_document_id via findDocumentIdByCitation, then discarded — this column would retain it whether or not resolution succeeds. Added while designing Stage C (docs/plan/reference-extraction-plan.vi.md §3); business rationale and exact write/read usage still pending a fuller Stage C flow design as of this note.']
 
   // Classification
   reference_type    reference_type    [not null]

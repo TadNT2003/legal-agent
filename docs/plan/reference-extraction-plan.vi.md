@@ -16,6 +16,7 @@ Schema của `document_reference` **đã được xây dựng sẵn để đón 
 - Cách tiếp cận trích xuất: **dựa trên prompt LLM**, tái sử dụng cổng Bifrost mà lệnh gọi VLM của `document-processor` và LLM client của `agent-bot` đã dùng — không huấn luyện mô hình NER riêng.
 - Độ chi tiết (granularity): **chỉ ở cấp văn bản** (`sourceDocumentId`/`targetDocumentId`). Việc phân giải xuống cấp Điều/Khoản (`sourceNodeId`/`targetNodeId`) là một bước tiếp theo rõ ràng, nằm ngoài phạm vi kế hoạch này.
 - **Phạm vi thay thế: Stage C là nguồn `document_reference` DUY NHẤT, trên cả 3 luồng nguồn** (vbpl.vn, congbao.chinhphu.vn, vanban.chinhphu.vn). `upsertRelations` và `extractTextReferences` — cùng các bảng ánh xạ nhãn quan hệ đứng sau chúng (`RELATION_LABEL_MAP` của vbpl, `CONGBAO_RELATION_LABEL_MAP` của congbao) — bị **xóa hẳn** khỏi đường ghi `document_reference`: không chạy song song, không giữ lại làm dữ liệu đối chiếu.
+- **Thêm 2 cột `source_citation`/`target_citation` vào `document_reference`** (§3) — chỉ mới chốt phần "thêm cột gì", **chưa chốt lý do nghiệp vụ cụ thể lẫn cách dùng** (điền lúc nào, có phục vụ heal dangling-ref không, có ảnh hưởng dedup không) — sẽ bổ sung sau khi người dùng thiết kế xong luồng xử lý Stage C. Khác các mục còn lại trong danh sách này ở chỗ đây là quyết định **một phần**, không phải "không bàn lại" trọn vẹn.
 - **"Hợp nhất" (văn bản hợp nhất) quay lại làm một `reference_type` mới: `consolidates`** — thay cho 2 cột document-level `isConsolidated`/`consolidatesDocumentId`, bị **xóa hẳn**. Lịch sử: `consolidated_by` từng bị loại khỏi `reference_type` vì "redundant" với 2 cột đó (comment gốc trong `legal-agent.dbml`) — đúng vào lúc hệ thống còn dựa vào Lược đồ vbpl.vn tất định, tách biệt khỏi đường ghi `document_reference`. Giờ Stage C đọc thẳng full text để suy ra mọi loại tham chiếu, lý do tách biệt đó không còn — gộp hợp nhất vào `document_reference` để thừa hưởng dedup + cơ chế heal dangling-ref sẵn có (`PATCH /sync/refs/*`), và bỏ luôn giới hạn 1-target-duy-nhất của cột FK đơn (một văn bản hợp nhất thực tế thường gộp nhiều văn bản gốc). Đặt tên **`consolidates`**, không phải `consolidated_by` như đề xuất gốc — vì khớp đúng chiều duy nhất Stage C trích được: văn bản hợp nhất (nguồn) tự khai trong chính full text của nó rằng nó hợp nhất văn bản nào (đích); chiều ngược lại (văn bản gốc tự biết mình sẽ bị hợp nhất trong tương lai) không thể trích từ full text của văn bản gốc bất kể cào lúc nào, và **hệ thống hiện tại cũng chưa từng dùng chiều đó một cách có cấu trúc** (`consolidatedIntoRawTitles` trước giờ chỉ nằm trong `rawSource` jsonb thô, không cột nào đọc) — nên đây không phải một hồi quy mới. Hệ quả: kế hoạch này **cần một migration schema thật** (xem §5, mục tiêu đề cũ "không cần migration schema" không còn đúng) và cần sửa `docs/schema/legal-agent.dbml` cho khớp.
 
 ## Cách tiếp cận
@@ -63,6 +64,14 @@ Mở rộng `document.repository.ts`:
 
 **Chỉ ghi nhận, không sửa ở đây:** các endpoint chữa tham chiếu treo hiện có (`PATCH /sync/refs/document|all|batch`) suy ra lại số hiệu văn bản từ `raw_citation_text` để chữa tham chiếu treo — một tham chiếu treo chỉ có tên (không số hiệu) thì không có gì để suy ra, nên sẽ không tự chữa được ngay cả khi văn bản đích sau này được thu thập. Đáng ghi một dòng trong mô tả PR; không phải việc của kế hoạch này để sửa.
 
+**Quyết định mới, lý do đầy đủ sẽ bổ sung sau (đang chờ thiết kế chi tiết luồng Stage C từ người dùng):** thêm 2 cột mới `source_citation`/`target_citation` (varchar, nullable) vào `document_reference`. Ghi nhận trước phần "cái gì", chưa có phần "vì sao" đầy đủ — không tự suy diễn lý do nghiệp vụ ở đây để tránh sai lệch với thiết kế thật khi được cung cấp.
+
+Quan sát kỹ thuật thuần túy (không phải lý do nghiệp vụ, chỉ là điểm khớp sẵn có đáng chú ý): schema hiện tại **không lưu citation đã chuẩn hóa ở dạng riêng** cho cả 2 chiều —
+- `target_citation`: candidate của Stage C đã có sẵn field `targetCitation` (chuỗi citation sạch, do LLM tự phân giải — khác `rawText`/`raw_citation_text` vốn là nguyên văn chưa chuẩn hóa) nhưng hiện tại chỉ dùng tạm thời để tra `findDocumentIdByCitation` rồi bỏ đi, không có cột nào giữ lại giá trị này kể cả khi resolve thất bại (tham chiếu treo) lẫn khi thành công.
+- `source_citation`: chữ ký `extractAndPersist(documentId, ownCitationId, fullText)` (§1) **đã nhận sẵn `ownCitationId` làm tham số** nhưng đến giờ chưa có nơi nào lưu nó vào `document_reference` — tham số này tồn tại mà chưa từng được dùng để ghi cột nào.
+
+Hai điểm trên chỉ là ghi nhận tình trạng code hiện tại khớp với việc thêm 2 cột này về mặt kỹ thuật, **không phải căn cứ cho quyết định** — chờ người dùng cung cấp thiết kế Stage C đầy đủ trước khi quyết cách 2 cột này được điền/dùng thực tế (vd điền lúc nào, có phục vụ heal dangling-ref hay không, có ảnh hưởng khóa dedup không).
+
 ### 4. Kết nối (wiring) — thay thế hoàn toàn bộ trích xuất tất định hiện có, không chạy song song
 
 **4a. Gỡ bỏ đường ghi tất định.** Xóa hẳn, không để lại dead code:
@@ -96,9 +105,10 @@ Vì không còn field nào ở lớp gọi ngoài phân biệt được `synced`
 
 ### 5. Cấu hình — cần một migration schema thật (khác với đánh giá ban đầu)
 
-`extractionMethod`/`confidence` đã tồn tại sẵn trên `document_reference` — phần đó đúng như đánh giá ban đầu, không cần gì thêm. Nhưng quyết định đưa "hợp nhất" trở lại làm `reference_type` (xem Bối cảnh) đổi lại kết luận này: cần 1 migration Drizzle thật, gồm 2 việc trong cùng 1 file migration:
+`extractionMethod`/`confidence` đã tồn tại sẵn trên `document_reference` — phần đó đúng như đánh giá ban đầu, không cần gì thêm. Nhưng 2 quyết định sau đổi lại kết luận "không cần migration": đưa "hợp nhất" trở lại làm `reference_type` (xem Bối cảnh), và thêm `source_citation`/`target_citation` (§3). Cần 1 migration Drizzle thật, gồm các việc sau (có thể gộp 1 file hoặc tách theo quyết định nào chốt trước — chưa bắt buộc gộp):
 1. Thêm giá trị `'consolidates'` vào `referenceTypeEnum` (`document-reference.schema.ts`) — `ALTER TYPE reference_type ADD VALUE 'consolidates'`.
 2. Xóa 2 cột `is_consolidated`/`consolidates_document_id` khỏi bảng `document` (`document.schema.ts`, dòng 76 và 82-84) — `ALTER TABLE document DROP COLUMN is_consolidated, DROP COLUMN consolidates_document_id`.
+3. Thêm 2 cột `source_citation varchar`/`target_citation varchar` (nullable) vào `document_reference` (`document-reference.schema.ts`) — `ALTER TABLE document_reference ADD COLUMN source_citation varchar, ADD COLUMN target_citation varchar`. Chưa chốt: có cần index trên 1 hoặc cả 2 cột này không — phụ thuộc cách chúng thực sự được truy vấn, chưa biết vì lý do nghiệp vụ chưa có (xem §3).
 
 **Lưu ý vận hành:** `server/src/persistence/migrations/meta/` hiện đang thiếu snapshot cho 2 migration trước đó (0006, 0007 — xem ghi chú riêng trong CLAUDE.md's Architecture section, "Known gap, found while moving this"), khiến `drizzle-kit`'s last tracked state chỉ dừng ở `0005_snapshot.json`. Chạy `npm run db:generate` cho migration này nhiều khả năng sẽ đề xuất tái tạo luôn các thay đổi của 0006/0007 (index đã tồn tại) như một phần của migration mới — cần rà kỹ file migration sinh ra trước khi áp dụng, tách phần thật (enum + drop column) khỏi phần trùng lặp giả, đúng như cách gap đó đã được xử lý trước đây (xóa migration/snapshot giả, khôi phục `_journal.json`, không áp dụng phần trùng).
 
@@ -109,7 +119,26 @@ Phần cấu hình biến môi trường không đổi so với đánh giá ban 
 - `reference-extraction.config.ts` đọc các biến trên qua `registerAs`, theo đúng mẫu của `crawl.config.ts`.
 - **Chính sách ghi dữ liệu**: mặc định `MIN_CONFIDENCE = 0` — ghi tất cả kèm theo điểm confidence thay vì lọc theo ngưỡng; hiện chưa có bên tiêu thụ thực tế nào phụ thuộc vào một ngưỡng confidence cụ thể (`GET /retrieve/references` thậm chí còn chưa expose cột này), nên việc âm thầm loại bỏ các dòng dưới ngưỡng sẽ chỉ che giấu thông tin mà một bên tiêu thụ trong tương lai có thể muốn lọc.
 
-### 6. Kiểm chứng
+### 6. Phát hiện liên quan trong lúc soạn kế hoạch này: "Căn cứ ban hành" không được lưu vào `document_node`
+
+Phát hiện khi tìm hiểu cách nội dung văn bản được phân tầng, để trả lời câu hỏi liệu Stage C có đủ dữ liệu nguồn cho `has_basis` hay không. Khối "Căn cứ Hiến pháp...; Căn cứ Luật...;" ngay sau tên văn bản (Điều 62, Nghị định 78/2025/NĐ-CP, khái niệm "Căn cứ ban hành văn bản") — nằm trước Điều 1/Chương I — **hiện không được lưu vào bất kỳ `document_node` nào**. `parseDocumentBody`'s vòng lặp chính rơi vào nhánh cuối cùng (`document-node.parser.ts` dòng 1165-1169): mọi dòng xuất hiện trước khi node cấu trúc đầu tiên (Chương/Điều/Phần) được mở đều bị bỏ qua vì `stack` rỗng lúc đó — không có `node_type` nào trong 8 giá trị hiện có (`phan, chuong, muc, tieu_muc, dieu, khoan, diem, phu_luc`) dành cho nó. Nội dung vẫn còn nguyên trong `document.rawSource.fullText` (jsonb thô) — chỉ là vắng mặt trong cây cấu trúc.
+
+**Vì sao thuộc về kế hoạch này, không phải một ticket riêng:** khối "Căn cứ" chính là nơi các tham chiếu loại `has_basis` (§2 — "Căn cứ ban hành" legal-basis relationship) tồn tại trong văn bản nguồn. Stage C đọc thẳng `fullText` (không qua `document_node`) nên **trích xuất document-level `has_basis` không bị chặn ngay bây giờ** — nhưng phân giải xuống cấp node (`sourceNodeId`/`targetNodeId`, đã nêu ở phần Quyết định là bước tiếp theo ngoài phạm vi kế hoạch này) sẽ **vĩnh viễn không có `sourceNodeId` hợp lệ để gắn cho bất kỳ tham chiếu `has_basis` nào**, vì node nguồn của nó không tồn tại — trừ khi sửa từ bây giờ. Sửa cùng đợt với kế hoạch này để tránh phải quay lại đúng chỗ này lần thứ hai khi làm node-level resolution.
+
+**6a. `node_type` mới: `can_cu`.**
+- Thêm `can_cu` vào `nodeTypeEnum` (`document-node.schema.ts`) — cần migration schema thật (`ALTER TYPE node_type ADD VALUE 'can_cu'`), có thể gộp chung 1 đợt rollout với migration `consolidates` ở §5, không bắt buộc.
+- `document-node.parser.ts`: thêm state mới (mô phỏng `phuLucNode`/`phuLucRawOrdinal`) để gom mọi dòng "Căn cứ ..." + dòng "... ban hành:" theo sau thành **1 node duy nhất** ở root — cùng kiểu "gom text thô, không tách nhỏ" mà `phu_luc`/generic-annex đang dùng.
+- **Bắt buộc gate theo vị trí, không chỉ theo từ khóa**: chỉ mở node `can_cu` khi `stack.length === 0 && roots.length === 0` (chưa có node cấu trúc nào từng mở) — mô phỏng chính xác gate `hasOpenedStructuralContent` (dòng 872) đã sửa đúng lỗi letterhead-collision tier-6 trước đây. Bắt buộc vì "Căn cứ" là từ rất phổ biến trong thân văn bản bình thường — xác nhận ngay trong `docs/vn-legal-document-structure.md`'s own text ("Căn cứ vào nội dung bổ sung để xác định...", "Căn cứ vào quá trình xây dựng nội dung...") — match không gate theo vị trí sẽ bắt nhầm liên tục vào các Điều/Khoản ở giữa văn bản.
+- Vị trí sắp xếp trong `ordinal`/`path`: node `can_cu` phải luôn đứng trước mọi Chương/Điều — cần một quy ước ordinal riêng (vd `"0"`), vì hiện chưa có giá trị nào quy ước "luôn đứng đầu".
+- Test mới bắt buộc trong `document-node.parser.spec.ts`: case xác nhận "Căn cứ" xuất hiện *sau khi* đã mở Điều/Khoản (dùng trong câu văn bình thường) không bị bắt nhầm thành `can_cu` — regression test trực tiếp cho đúng rủi ro vừa nêu, không phải test phụ.
+
+**6b. Endpoint rebuild `document_node` từ `rawSource.fullText` — không phụ thuộc mạng.**
+- Khoảng trống có thật, không chỉ phục vụ riêng `can_cu`: `syncNodes()` (`document-node.repository.ts` dòng 120) hiện **chỉ được gọi từ 3 service cào trực tiếp** (`crawl.service.ts`, `congbao-crawl.service.ts`, `chinhphu-crawl.service.ts`) — chưa từng có endpoint đứng riêng gọi nó. Muốn áp dụng một fix parser (như `can_cu` ở trên, hay các fix §12-§19/tier-6 đã làm trước đây) cho văn bản **đã cào từ trước**, cách duy nhất hiện tại là re-sync qua mạng (`force: true`), dù bản thân `syncNodes()` chỉ cần `fullText` — đã nằm sẵn trong Postgres.
+- Thêm `POST /sync/nodes/rebuild` (`SyncController`/`SyncService`, cạnh `POST /sync/refs/extract`, cùng "một endpoint một việc") — cấu trúc y hệt `reExtractTextRefs`: nạp `document.rawSource.fullText`, gọi `nodeRepo.syncNodes(documentId, { fullText }, true)`.
+- **Bắt buộc truyền `contentChanged: true`, không phải mặc định/`false`**: khác đường sync bình thường, ở đây `document.content_version` không đổi (chỉ code parser đổi, không phải nội dung văn bản) — nếu để `syncNodes`'s gate "skip nếu unchanged" chạy như thường, endpoint sẽ im lặng no-op đúng lúc cần nó nhất.
+- Backfill sau khi thêm `can_cu`: chạy endpoint này cho toàn bộ corpus đã sync (cùng nhịp chunk/pacing như backfill `document_reference` ở §4) để mọi văn bản có node `can_cu` mà không cần cào lại mạng.
+
+### 7. Kiểm chứng
 
 Unit test:
 - `reference-extraction.parser.spec.ts` — hành vi ranh giới/chồng lấn của `chunkText`, `parseLlmResponse` với đầu vào hợp lệ/có code fence/rác, `dedupeCandidates`.
@@ -117,6 +146,8 @@ Unit test:
 - `reference-extraction.service.spec.ts` — dùng cổng đã mock, kiểm tra nhánh phân giải theo citation-vs-title, kiểm tra `insertLlmReference` nhận đúng `extractionMethod`/`confidence`.
 - Mở rộng `persistence/document.repository.integration.spec.ts` (spec tích hợp hiện có dùng better-sqlite3) với các trường hợp insert/dedup thực tế cho `insertLlmReference` và `findDocumentIdByTitle`.
 - **Dọn dẹp, không chỉ thêm mới:** xóa `describe('upsertRelations'...)`, `describe('extractTextReferences'...)` và 2 khối "additional coverage" tương ứng khỏi `document.repository.integration.spec.ts`; xóa các spec mock `upsertRelations`/`extractTextReferences` trong `crawl.service.spec.ts` (dòng ~74, ~76, ~131) và `congbao-crawl.service.spec.ts` (dòng ~42, ~76, ~103), thay bằng assertion cho lệnh gọi `ReferenceExtractionService` mới, gate trên `nodeSyncOutcome === 'synced'`.
+- `document-node.parser.spec.ts` (§6a): case dựng cây thật với khối "Căn cứ..." mở đầu → xác nhận 1 node `can_cu` duy nhất, đứng trước Chương/Điều đầu tiên; case bắt buộc riêng xác nhận "Căn cứ" xuất hiện *giữa* thân văn bản (sau khi Điều/Khoản đã mở) không mở lại/không bị hiểu nhầm thành `can_cu`.
+- `document-node.repository.integration.spec.ts` (§6b): `syncNodes(documentId, { fullText }, true)` gọi qua endpoint rebuild ghi đè đúng cây mới kể cả khi `content_version` không đổi (xác nhận `contentChanged: true` thực sự bỏ qua gate "skip nếu unchanged").
 
 Kiểm chứng thủ công đầu-cuối, không cần truy cập mạng tới vbpl.vn/vanban.chinhphu.vn (giống lý do `reExtractTextReferences`/`POST /sync/refs/extract` được thiết kế thành các phương thức backfill không phụ thuộc mạng ngay từ đầu):
 1. Chọn một văn bản bất kỳ đã được đồng bộ, có `document.rawSource.fullText` khác null, trong Postgres dev cục bộ.
@@ -128,13 +159,15 @@ Kiểm chứng thủ công đầu-cuối, không cần truy cập mạng tới v
 
 **Thêm mới:**
 - `server/src/persistence/document.repository.ts` (mở rộng: hàm dedup dùng chung, `insertLlmReference`, `findDocumentIdByTitle`)
-- `server/src/persistence/schema/document-reference.schema.ts` (**thay đổi thật, không còn "không đổi" như đánh giá ban đầu** — thêm `'consolidates'` vào `referenceTypeEnum`, xem §5)
+- `server/src/persistence/schema/document-reference.schema.ts` (**thay đổi thật, không còn "không đổi" như đánh giá ban đầu** — thêm `'consolidates'` vào `referenceTypeEnum`, thêm cột `source_citation`/`target_citation`, xem §5)
 - `server/src/persistence/migrations/` (migration Drizzle mới — thêm enum value + drop 2 cột, xem §5's lưu ý về gap snapshot 0006/0007)
 - `docs/schema/legal-agent.dbml` (đồng bộ theo — xem mục riêng bên dưới, đã sửa cùng lúc với kế hoạch này)
 - `server/src/crawl/crawl.service.ts`, `server/src/crawl/congbao-crawl.service.ts`, `server/src/crawl/chinhphu-crawl.service.ts` (kết nối Stage C sau Gate 3, cả 4 điểm gọi)
-- `server/src/sync/sync.controller.ts`, `server/src/sync/sync.service.ts` (endpoint backfill mới)
+- `server/src/sync/sync.controller.ts`, `server/src/sync/sync.service.ts` (endpoint backfill mới + `POST /sync/nodes/rebuild` mới, §6b)
 - `server/src/config/env.validation.ts`
 - `agent-bot/src/agent/agentService.ts` (mẫu để mô phỏng cho lệnh gọi Bifrost — không sửa)
+- `server/src/persistence/schema/document-node.schema.ts` (thêm `'can_cu'` vào `nodeTypeEnum`, §6a — migration riêng, có thể gộp cùng đợt với migration `consolidates`)
+- `server/src/crawl/document-node.parser.ts` (node `can_cu` mới, gate theo vị trí — §6a)
 
 **Xóa (thay thế hoàn toàn, xem §4a):**
 - `server/src/persistence/document.repository.ts` — `upsertRelations`, `extractTextReferences`/`extractBodyReferences`/`classifyBodyReference`, `CITATION_RE`, logic hợp nhất trong `upsertDocument` (~dòng 346-350, 375-377), `resolveFirstCitation` (~dòng 530-540)
@@ -151,5 +184,5 @@ Kiểm chứng thủ công đầu-cuối, không cần truy cập mạng tới v
 
 ### `docs/schema` — đã cập nhật cùng kế hoạch này
 
-- `docs/schema/legal-agent.dbml`: thêm `consolidates` vào `Enum reference_type`, xóa `is_consolidated`/`consolidates_document_id` khỏi bảng `document`, cập nhật các comment lịch sử liên quan (xem diff thật trong file — đã sửa trực tiếp, không chỉ mô tả ở đây).
+- `docs/schema/legal-agent.dbml`: thêm `consolidates` vào `Enum reference_type`, xóa `is_consolidated`/`consolidates_document_id` khỏi bảng `document`, thêm `can_cu` vào `Enum node_type` (§6a), cập nhật các comment lịch sử liên quan (xem diff thật trong file — đã sửa trực tiếp, không chỉ mô tả ở đây).
 - `docs/schema/database-design.md` **cố tình không sửa** — đây là bản đề xuất gốc (pre-vbpl.vn-cross-check) mà chính `legal-agent.dbml`'s comment liên tục so sánh ("vs. the original proposal"); sửa nó sẽ phá vỡ ý nghĩa của những so sánh đó. `legal-agent.dbml` mới là bản phản ánh schema sống.
