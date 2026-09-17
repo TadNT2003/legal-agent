@@ -57,6 +57,13 @@
       "when": 1786100000000,
       "tag": "0007_add_missing_fk_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789637288453,
+      "tag": "0008_dry_odin",
+      "breakpoints": true
     }
   ]
 }

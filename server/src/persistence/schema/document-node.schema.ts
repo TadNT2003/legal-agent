@@ -25,6 +25,16 @@ export const nodeTypeEnum = pgEnum('node_type', [
   // because document_node itself was deferred at the time. That's no
   // longer true, so it's added here rather than re-deferred again.
   'phu_luc',
+  // Added for Stage C (reference-extraction-plan.vi.md §6): the "Căn cứ
+  // ban hành" preamble block (Điều 62, Nghị định 78/2025/NĐ-CP) sits before
+  // the first Chương/Điều and previously fell into no node_type at all —
+  // document-node.parser.ts's main loop dropped it on the floor because
+  // every other type requires a structural node to already be open. Holds
+  // has_basis's only real source text — without this node, Stage C's
+  // node-tree walk has nothing to read for that reference_type. Gated by
+  // position, not just keyword (see the parser), since "Căn cứ" also occurs
+  // mid-document in ordinary prose.
+  'can_cu',
 ]);
 
 // Only meaningful when node_type = 'phu_luc' — gates whether a phụ lục's
@@ -74,7 +84,9 @@ export const documentNode = pgTable(
     // Display text as literally parsed, e.g. "Điều 5", "Chương II", "Phụ lục I".
     label: text('label').notNull(),
     // Required for phan/chuong/muc/tieu_muc/dieu per Điều 63.3, Nghị định
-    // 78/2025/NĐ-CP; null for khoan/diem, which never carry their own title.
+    // 78/2025/NĐ-CP; null for khoan/diem, which never carry their own title
+    // — also null for can_cu, same reason (a flat "Căn cứ ..." preamble
+    // block has no title of its own to parse out, unlike phu_luc).
     heading: text('heading'),
     // Null for pure container nodes (a Chương that only holds a heading);
     // real prose for leaf/atomic nodes.

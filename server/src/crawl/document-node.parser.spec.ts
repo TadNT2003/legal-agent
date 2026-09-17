@@ -1474,3 +1474,82 @@ describe('detectDuplicateOrdinals', () => {
     expect(detectDuplicateOrdinals(roots)).toBe(true);
   });
 });
+
+describe('parseDocumentBody — can_cu (Căn cứ ban hành preamble, §6a reference-extraction-plan.vi.md)', () => {
+  it('gathers the "Căn cứ ..." preamble block into a single can_cu node, positioned before the first real structural node', () => {
+    const fullText = [
+      'Căn cứ Hiến pháp nước Cộng hòa xã hội chủ nghĩa Việt Nam;',
+      'Căn cứ Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015;',
+      'Theo đề nghị của Bộ trưởng Bộ Tư pháp,',
+      'Chính phủ ban hành Nghị định này.',
+      'Điều 1. Phạm vi điều chỉnh',
+      'Nghị định này quy định về ...',
+    ].join('\n');
+
+    const roots = parseDocumentBody(fullText);
+
+    expect(roots).toHaveLength(2);
+    expect(roots[0]).toMatchObject({
+      nodeType: 'can_cu',
+      ordinal: '0',
+      heading: null,
+    });
+    expect(roots[0].textContent).toContain(
+      'Căn cứ Hiến pháp nước Cộng hòa xã hội chủ nghĩa Việt Nam;',
+    );
+    expect(roots[0].textContent).toContain(
+      'Căn cứ Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015;',
+    );
+    expect(roots[0].textContent).toContain(
+      'Theo đề nghị của Bộ trưởng Bộ Tư pháp,',
+    );
+    expect(roots[0].textContent).not.toContain('Điều 1');
+    expect(roots[1]).toMatchObject({ nodeType: 'dieu', ordinal: '1' });
+  });
+
+  it('does not open a can_cu node when "Căn cứ" appears after real structural content has already opened (regression: distinguishes the preamble from ordinary mid-document prose, e.g. "Căn cứ vào nội dung bổ sung để xác định...")', () => {
+    const fullText = [
+      'Điều 1. Nguyên tắc xác định',
+      '1. Căn cứ vào nội dung bổ sung để xác định trách nhiệm liên quan.',
+      '2. Căn cứ vào quá trình xây dựng nội dung để đánh giá mức độ hoàn thành.',
+    ].join('\n');
+
+    const roots = parseDocumentBody(fullText);
+
+    expect(roots).toHaveLength(1);
+    expect(roots[0].nodeType).toBe('dieu');
+    expect(roots.some((r) => r.nodeType === 'can_cu')).toBe(false);
+    const [khoan1, khoan2] = roots[0].children;
+    expect(khoan1).toMatchObject({
+      nodeType: 'khoan',
+      textContent: 'Căn cứ vào nội dung bổ sung để xác định trách nhiệm liên quan.',
+    });
+    expect(khoan2).toMatchObject({
+      nodeType: 'khoan',
+      textContent:
+        'Căn cứ vào quá trình xây dựng nội dung để đánh giá mức độ hoàn thành.',
+    });
+  });
+
+  it('opens at most one can_cu node even with multiple "Căn cứ" lines, and stops extending it the moment a Chương heading arrives instead of an Điều', () => {
+    const fullText = [
+      'Căn cứ Luật Ban hành văn bản quy phạm pháp luật;',
+      'Căn cứ Nghị định số 78/2025/NĐ-CP;',
+      'Chương I',
+      'QUY ĐỊNH CHUNG',
+      'Điều 1. Phạm vi điều chỉnh',
+      'Nội dung điều 1.',
+    ].join('\n');
+
+    const roots = parseDocumentBody(fullText);
+
+    expect(roots).toHaveLength(2);
+    expect(roots[0].nodeType).toBe('can_cu');
+    expect(roots[1]).toMatchObject({ nodeType: 'chuong', ordinal: '1' });
+    expect(roots[1].children).toHaveLength(1);
+    expect(roots[1].children[0]).toMatchObject({
+      nodeType: 'dieu',
+      ordinal: '1',
+    });
+  });
+});

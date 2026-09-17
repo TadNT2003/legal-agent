@@ -113,6 +113,8 @@ describe('DocumentNodeRepository (SQLite integration)', () => {
         reference_type TEXT NOT NULL,
         change_type TEXT,
         raw_citation_text TEXT NOT NULL,
+        source_citation TEXT,
+        target_citation TEXT,
         extraction_method TEXT NOT NULL DEFAULT 'deterministic',
         confidence REAL,
         created_at TEXT

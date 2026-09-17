@@ -20,7 +20,8 @@ export type DocumentNodeType =
   | 'dieu'
   | 'khoan'
   | 'diem'
-  | 'phu_luc';
+  | 'phu_luc'
+  | 'can_cu';
 
 export type ContentClass = 'normative' | 'template';
 
@@ -47,8 +48,8 @@ export interface DocumentTextSource {
   fullText: string | null;
 }
 
-/** Sibling-order depth for the non-phụ-lục stack — a new heading at level L closes every currently-open node with level >= L. */
-const LEVEL: Record<Exclude<DocumentNodeType, 'phu_luc'>, number> = {
+/** Sibling-order depth for the non-phụ-lục/căn-cứ stack — a new heading at level L closes every currently-open node with level >= L. `can_cu` is excluded for the same reason `phu_luc` is: it's opened/closed directly against `roots`, never pushed onto `stack` via `openNode`. */
+const LEVEL: Record<Exclude<DocumentNodeType, 'phu_luc' | 'can_cu'>, number> = {
   phan: 0,
   chuong: 1,
   muc: 2,
@@ -155,6 +156,21 @@ const PHAN_CHUONG_PATTERN =
 const MUC_PATTERN = /^(Mục)\s+(\d+)\b[.:]?\s*(.*)$/iu;
 const TIEU_MUC_PATTERN = /^(Tiểu\s+mục)\s+(\d+)\b[.:]?\s*(.*)$/iu;
 const PHU_LUC_PATTERN = /^(Phụ\s+lục)\s*([IVXLCDM]*)\b[.:]?\s*(.*)$/iu;
+
+// The "Căn cứ ..." legal-basis preamble (Điều 62, Nghị định 78/2025/NĐ-CP)
+// that precedes the first Chương/Điều — see the `can_cu` handling in the
+// main loop below for the position gate that keeps this from matching
+// "Căn cứ vào ..." occurring in ordinary mid-document prose (confirmed
+// present in docs/vn-legal-document-structure.md's own example text).
+//
+// Deliberately `(?![\p{L}\p{N}])`, not `\b`: JS regex's `\b` is ASCII-only
+// (`\w` = [A-Za-z0-9_]), so a Vietnamese diacritic letter like the "ứ" in
+// "cứ" never counts as a word character in the first place — `\b` right
+// after it silently never matches (confirmed live: matched neither real
+// "Căn cứ ..." fixture line during this feature's own test-writing).
+// `\p{L}`/`\p{N}` (Unicode property escapes, valid with the `u` flag
+// already in use here) correctly treat "ứ" as a letter to look past.
+const CAN_CU_PATTERN = /^Căn\s+cứ(?![\p{L}\p{N}])/iu;
 
 // Confirmed against real scraped vbpl.vn text: a văn bản "ban hành kèm
 // theo" (a QCVN technical standard, a "Biểu số"/"Mẫu số" report-form
@@ -584,6 +600,12 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // already collided once (and so carries a "_2"-suffixed ordinal) would
   // stop recognizing its own repeated running header on every subsequent line.
   let phuLucRawOrdinal: string | null = null;
+  // §6a (reference-extraction-plan.vi.md): the "Căn cứ ban hành" preamble
+  // node. Opened at most once per document, directly against `roots` —
+  // mirrors phuLucNode's pattern of bypassing `openNode`/`stack` entirely,
+  // since this content has no nesting of its own (one flat block, gathered
+  // the same "gom text thô, không tách nhỏ" way as a phụ lục/generic annex).
+  let canCuNode: ParsedDocumentNode | null = null;
   let inFooter = false;
   let annexCounter = 0;
   // §12b/§12c suppression state — see TABLE_HEADER_PATTERN/isCitingColon
@@ -630,7 +652,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   let justSawAmendmentAnnotation = false;
 
   const openNode = (
-    nodeType: Exclude<DocumentNodeType, 'phu_luc'>,
+    nodeType: Exclude<DocumentNodeType, 'phu_luc' | 'can_cu'>,
     node: ParsedDocumentNode,
   ) => {
     const level = LEVEL[nodeType];
@@ -870,6 +892,46 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     // separates "top of document" from "true closing signature" without
     // having to enumerate every possible letterhead phrase.
     const hasOpenedStructuralContent = stack.length > 0 || roots.length > 0;
+
+    // §6a (reference-extraction-plan.vi.md): "Căn cứ ..." lines only open/
+    // extend the preamble node while nothing structural has opened yet —
+    // reuses the exact same gate FOOTER_START_PATTERN/SIGNATURE_TITLE_PATTERN
+    // rely on just below, for the mirror-image reason: that check identifies
+    // "past the end of the document", this one identifies "before the
+    // beginning of it". Without this gate, "Căn cứ" — a common word in
+    // ordinary mid-document prose (confirmed in
+    // docs/vn-legal-document-structure.md's own example text, "Căn cứ vào
+    // nội dung bổ sung để xác định...") would repeatedly reopen/hijack this
+    // block anywhere it appears in the body.
+    if (canCuNode) {
+      const stillCanCu = !(
+        DIEU_KHOAN_PATTERN.test(line) ||
+        PHAN_CHUONG_PATTERN.test(line) ||
+        MUC_PATTERN.test(line) ||
+        TIEU_MUC_PATTERN.test(line)
+      );
+      if (stillCanCu) {
+        appendText(canCuNode, line);
+        continue;
+      }
+      // A real structural heading arrived — stop extending the preamble and
+      // fall through so the matching block below opens it normally.
+      canCuNode = null;
+    } else if (!hasOpenedStructuralContent && CAN_CU_PATTERN.test(line)) {
+      // Ordinal "0" is a deliberate convention (no other node_type uses a
+      // non-positive ordinal) — guarantees this node's ltree path segment
+      // ("can_cu0") sorts before any Chương/Điều root, matching its real
+      // position as the first content in the document. heading stays null:
+      // unlike phu_luc, this block never carries a title of its own to
+      // parse out (khoan/diem's same reasoning, not phan/chuong/muc/
+      // tieu_muc/dieu's).
+      const node = newNode('can_cu', '0', 'Căn cứ ban hành', null);
+      appendText(node, line);
+      canCuNode = node;
+      roots.push(node);
+      continue;
+    }
+
     if (
       hasOpenedStructuralContent &&
       (FOOTER_START_PATTERN.test(line) || SIGNATURE_TITLE_PATTERN.test(line))

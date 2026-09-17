@@ -68,6 +68,8 @@ export const documentReference = sqliteTable('document_reference', {
   referenceType: text('reference_type').notNull(),
   changeType: text('change_type'),
   rawCitationText: text('raw_citation_text').notNull(),
+  sourceCitation: text('source_citation'),
+  targetCitation: text('target_citation'),
   extractionMethod: text('extraction_method')
     .notNull()
     .default('deterministic'),
