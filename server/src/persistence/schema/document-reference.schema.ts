@@ -91,10 +91,12 @@ export const documentReference = pgTable(
     //   target_document_id/target_citation intact) turns it into the
     //   "node-level dangling" case Stage D must heal separately, instead of
     //   losing the row's document-level resolution too.
-    sourceNodeId: uuid('source_node_id')
-      .references(() => documentNode.id, { onDelete: 'cascade' }),
-    targetNodeId: uuid('target_node_id')
-      .references(() => documentNode.id, { onDelete: 'set null' }),
+    sourceNodeId: uuid('source_node_id').references(() => documentNode.id, {
+      onDelete: 'cascade',
+    }),
+    targetNodeId: uuid('target_node_id').references(() => documentNode.id, {
+      onDelete: 'set null',
+    }),
     referenceType: referenceTypeEnum('reference_type').notNull(),
     changeType: changeTypeEnum('change_type'),
     rawCitationText: text('raw_citation_text').notNull(),

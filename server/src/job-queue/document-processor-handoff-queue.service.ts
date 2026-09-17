@@ -32,7 +32,9 @@ import { jobQueueConfig } from './job-queue.config';
 export class DocumentProcessorHandoffQueueService
   implements DocumentTextExtractor, OnModuleDestroy
 {
-  private readonly logger = new Logger(DocumentProcessorHandoffQueueService.name);
+  private readonly logger = new Logger(
+    DocumentProcessorHandoffQueueService.name,
+  );
   readonly queue: Queue<DocumentTextExtractionInput, ExtractedDocumentText>;
   private readonly queueEvents: QueueEvents;
 
@@ -40,7 +42,9 @@ export class DocumentProcessorHandoffQueueService
     @Inject(jobQueueConfig.KEY)
     private readonly jobQueueCfg: ConfigType<typeof jobQueueConfig>,
     @Inject(documentProcessorConfig.KEY)
-    private readonly documentProcessorCfg: ConfigType<typeof documentProcessorConfig>,
+    private readonly documentProcessorCfg: ConfigType<
+      typeof documentProcessorConfig
+    >,
   ) {
     this.queue = new Queue(this.documentProcessorCfg.queueName, {
       connection: this.jobQueueCfg.redis,
@@ -67,7 +71,10 @@ export class DocumentProcessorHandoffQueueService
     this.logger.log(
       `Submitted document-processor handoff job ${job.id} for "${input.citation}"`,
     );
-    return job.waitUntilFinished(this.queueEvents, this.documentProcessorCfg.timeoutMs);
+    return job.waitUntilFinished(
+      this.queueEvents,
+      this.documentProcessorCfg.timeoutMs,
+    );
   }
 
   async onModuleDestroy(): Promise<void> {

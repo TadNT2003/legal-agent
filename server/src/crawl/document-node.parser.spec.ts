@@ -1522,7 +1522,8 @@ describe('parseDocumentBody — can_cu (Căn cứ ban hành preamble, §6a refer
     const [khoan1, khoan2] = roots[0].children;
     expect(khoan1).toMatchObject({
       nodeType: 'khoan',
-      textContent: 'Căn cứ vào nội dung bổ sung để xác định trách nhiệm liên quan.',
+      textContent:
+        'Căn cứ vào nội dung bổ sung để xác định trách nhiệm liên quan.',
     });
     expect(khoan2).toMatchObject({
       nodeType: 'khoan',

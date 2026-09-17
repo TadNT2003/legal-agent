@@ -32,7 +32,9 @@ import { jobQueueConfig } from './job-queue.config';
 export class DocumentProcessorHandoffWorkerService
   implements OnModuleInit, OnModuleDestroy
 {
-  private readonly logger = new Logger(DocumentProcessorHandoffWorkerService.name);
+  private readonly logger = new Logger(
+    DocumentProcessorHandoffWorkerService.name,
+  );
   private worker: Worker<
     DocumentTextExtractionInput,
     ExtractedDocumentText
@@ -42,7 +44,9 @@ export class DocumentProcessorHandoffWorkerService
     @Inject(jobQueueConfig.KEY)
     private readonly jobQueueCfg: ConfigType<typeof jobQueueConfig>,
     @Inject(documentProcessorConfig.KEY)
-    private readonly documentProcessorCfg: ConfigType<typeof documentProcessorConfig>,
+    private readonly documentProcessorCfg: ConfigType<
+      typeof documentProcessorConfig
+    >,
     private readonly rawExtractor: DocumentProcessorTextExtractorService,
   ) {}
 

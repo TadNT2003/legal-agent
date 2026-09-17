@@ -15,9 +15,18 @@ export const documentProcessorConfig = registerAs('documentProcessor', () => ({
   // document-processor jobs are minutes-long VLM runs, not sub-second scrapes (see
   // text-processing-pipeline-verification.md's cost asymmetry section) — the
   // default bounds a single document's document-processor round trip, not a whole batch.
-  timeoutMs: parseInt(process.env.DOCUMENT_PROCESSOR_TIMEOUT_MS ?? '600000', 10),
-  pollIntervalMs: parseInt(process.env.DOCUMENT_PROCESSOR_POLL_INTERVAL_MS ?? '5000', 10),
-  tempDir: resolve(process.cwd(), process.env.DOCUMENT_PROCESSOR_TEMP_DIR ?? '../temp'),
+  timeoutMs: parseInt(
+    process.env.DOCUMENT_PROCESSOR_TIMEOUT_MS ?? '600000',
+    10,
+  ),
+  pollIntervalMs: parseInt(
+    process.env.DOCUMENT_PROCESSOR_POLL_INTERVAL_MS ?? '5000',
+    10,
+  ),
+  tempDir: resolve(
+    process.cwd(),
+    process.env.DOCUMENT_PROCESSOR_TEMP_DIR ?? '../temp',
+  ),
   // The document-processor-handoff BullMQ queue's own name (see
   // job-queue/document-processor-handoff-queue.service.ts) — reuses jobQueueConfig's
   // Redis connection since it's the same shared instance, just a distinct

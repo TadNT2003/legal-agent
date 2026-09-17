@@ -56,7 +56,9 @@ export const envValidationSchema = Joi.object({
   PIPELINE_LOG_DIR: Joi.string().default('../log'),
 
   // --- document-processor service (server/src/text-extraction/) ---
-  DOCUMENT_PROCESSOR_BASE_URL: Joi.string().uri().default('http://localhost:8000'),
+  DOCUMENT_PROCESSOR_BASE_URL: Joi.string()
+    .uri()
+    .default('http://localhost:8000'),
   DOCUMENT_PROCESSOR_TIMEOUT_MS: Joi.number().default(600000),
   DOCUMENT_PROCESSOR_POLL_INTERVAL_MS: Joi.number().default(5000),
   DOCUMENT_PROCESSOR_TEMP_DIR: Joi.string().default('../temp'),

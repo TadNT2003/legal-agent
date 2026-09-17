@@ -56,7 +56,9 @@ const TERMINAL_STATUSES = new Set<DocumentProcessorStatusResponse['status']>([
  */
 @Injectable()
 export class DocumentProcessorTextExtractorService implements DocumentTextExtractor {
-  private readonly logger = new Logger(DocumentProcessorTextExtractorService.name);
+  private readonly logger = new Logger(
+    DocumentProcessorTextExtractorService.name,
+  );
 
   constructor(
     @Inject(documentProcessorConfig.KEY)
