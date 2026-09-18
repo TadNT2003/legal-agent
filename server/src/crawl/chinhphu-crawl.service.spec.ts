@@ -37,6 +37,7 @@ describe('ChinhPhuCrawlService', () => {
   let mockPipelineLog: jest.Mocked<any>;
   let mockChinhPhuSearch: jest.Mocked<any>;
   let mockDownloadService: jest.Mocked<any>;
+  let mockReferenceExtraction: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -63,6 +64,11 @@ describe('ChinhPhuCrawlService', () => {
     mockDownloadService = {
       downloadAll: jest.fn().mockResolvedValue(['/tmp/51-2024-qh15.pdf']),
     };
+    mockReferenceExtraction = {
+      extractAndPersist: jest
+        .fn()
+        .mockResolvedValue({ unitsProcessed: 0, referencesInserted: 0 }),
+    };
 
     service = new ChinhPhuCrawlService(
       mockClient,
@@ -72,6 +78,7 @@ describe('ChinhPhuCrawlService', () => {
       mockPipelineLog,
       mockChinhPhuSearch,
       mockDownloadService,
+      mockReferenceExtraction,
     );
   });
 
@@ -113,6 +120,7 @@ describe('ChinhPhuCrawlService', () => {
     expect(result.changed).toBe(true);
     expect(result.hasFullText).toBe(false);
     expect(mockNodeRepo.syncNodes).not.toHaveBeenCalled();
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
   it('does not download or call the extractor when there are no attachment file URLs', async () => {
@@ -130,6 +138,7 @@ describe('ChinhPhuCrawlService', () => {
     expect(mockDownloadService.downloadAll).not.toHaveBeenCalled();
     expect(mockTextExtractor.extractText).not.toHaveBeenCalled();
     expect(result.hasFullText).toBe(false);
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
   it('stays metadata_only and logs a document-processor event when the extractor rejects the document', async () => {
@@ -214,6 +223,37 @@ describe('ChinhPhuCrawlService', () => {
       true,
     );
     expect(result.hasFullText).toBe(true);
+    // §4b: Stage C runs after the transaction commits, gated on
+    // nodeSyncOutcome === 'synced'.
+    expect(mockReferenceExtraction.extractAndPersist).toHaveBeenCalledWith(
+      'doc-1',
+      '51/2024/QH15',
+    );
+  });
+
+  it('does not throw and still returns the sync result when Stage C reference extraction itself fails', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue('<html></html>');
+    mockParseDocumentDetailPage.mockReturnValue(makeRaw());
+    mockTextExtractor.extractText.mockResolvedValue({
+      fullText: 'Điều 1. Phạm vi điều chỉnh...',
+      extractionMethod: 'docling-vlm',
+      status: 'ok',
+      reason: null,
+      pageProvenance: [],
+    });
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+    mockReferenceExtraction.extractAndPersist.mockRejectedValue(
+      new Error('Bifrost unreachable'),
+    );
+
+    const result = await service.syncDocument(
+      'https://vanban.chinhphu.vn/?pageid=27160&docid=219000',
+    );
+
+    expect(result.documentId).toBe('doc-1');
   });
 
   it('throws BadGatewayException when the page has no recognizable citation', async () => {
@@ -273,6 +313,7 @@ describe('ChinhPhuCrawlService', () => {
 
     expect(result.documentId).toBe('doc-1');
     expect(result.hasFullText).toBe(true);
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
   it('rejects (Gate 3) and reports skippedReason when the tree has zero Điều nodes, logging one pipeline event', async () => {
@@ -311,6 +352,7 @@ describe('ChinhPhuCrawlService', () => {
         outcome: 'rejected',
       }),
     );
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
   it('threads force through to repo.upsertDocument', async () => {

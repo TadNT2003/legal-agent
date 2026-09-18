@@ -8,6 +8,7 @@ import { DbModule } from '../persistence/db.module';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
 import { DocumentRepository } from '../persistence/document.repository';
 import { PipelineLogModule } from '../pipeline-log/pipeline-log.module';
+import { ReferenceExtractionModule } from '../reference-extraction/reference-extraction.module';
 import { TextExtractionModule } from '../text-extraction/text-extraction.module';
 import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
@@ -93,6 +94,7 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
     forwardRef(() => JobQueueModule),
     TextExtractionModule,
     DocumentProcessorHandoffQueueModule,
+    ReferenceExtractionModule,
   ],
   controllers: [CrawlController],
   providers: [

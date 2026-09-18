@@ -26,6 +26,7 @@ describe('CongbaoCrawlService', () => {
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
   let mockDiscovery: jest.Mocked<any>;
+  let mockReferenceExtraction: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -50,6 +51,11 @@ describe('CongbaoCrawlService', () => {
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
     mockDiscovery = { resolveCitationUrl: jest.fn() };
+    mockReferenceExtraction = {
+      extractAndPersist: jest
+        .fn()
+        .mockResolvedValue({ unitsProcessed: 0, referencesInserted: 0 }),
+    };
 
     service = new CongbaoCrawlService(
       mockClient,
@@ -58,6 +64,7 @@ describe('CongbaoCrawlService', () => {
       mockNodeRepo,
       mockPipelineLog,
       mockDiscovery,
+      mockReferenceExtraction,
     );
   });
 
@@ -84,6 +91,12 @@ describe('CongbaoCrawlService', () => {
     expect(result.documentId).toBe('doc-1');
     expect(result.changed).toBe(true);
     expect(result.hasFullText).toBe(true);
+    // §4b: Stage C runs after the transaction commits, gated on
+    // nodeSyncOutcome === 'synced'.
+    expect(mockReferenceExtraction.extractAndPersist).toHaveBeenCalledWith(
+      'doc-1',
+      '58/2014/NĐ-CP',
+    );
   });
 
   it('returns skippedReason without touching relations/document_node when the repository skips the document', async () => {
@@ -119,9 +132,10 @@ describe('CongbaoCrawlService', () => {
 
     expect(mockNodeRepo.syncNodes).not.toHaveBeenCalled();
     expect(result.hasFullText).toBe(false);
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
-  it('does not throw if node sync fails for an unrelated reason', async () => {
+  it('does not throw if node sync fails for an unrelated reason, and does not call Stage C', async () => {
     mockClient.fetchDocumentPage.mockResolvedValue(makeRaw());
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -135,6 +149,24 @@ describe('CongbaoCrawlService', () => {
 
     expect(result.documentId).toBe('doc-1');
     expect(result.hasFullText).toBe(true);
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
+  });
+
+  it('does not throw and still returns the sync result when Stage C reference extraction itself fails', async () => {
+    mockClient.fetchDocumentPage.mockResolvedValue(makeRaw());
+    mockRepo.upsertDocument.mockResolvedValue({
+      documentId: 'doc-1',
+      changed: true,
+    });
+    mockReferenceExtraction.extractAndPersist.mockRejectedValue(
+      new Error('Bifrost unreachable'),
+    );
+
+    const result = await service.syncDocument(
+      'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+    );
+
+    expect(result.documentId).toBe('doc-1');
   });
 
   it('rejects (Gate 3) and reports skippedReason when the tree has zero Điều nodes, logging one pipeline event', async () => {
@@ -165,6 +197,7 @@ describe('CongbaoCrawlService', () => {
         outcome: 'rejected',
       }),
     );
+    expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
   });
 
   it('threads force through to repo.upsertDocument', async () => {

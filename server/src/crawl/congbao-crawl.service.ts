@@ -7,6 +7,7 @@ import {
   NodeSyncRejectedError,
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { ReferenceExtractionService } from '../reference-extraction/reference-extraction.service';
 import { CongbaoClientService } from './congbao-client.service';
 import { CongbaoDiscoveryService } from './congbao-discovery.service';
 import { parseCongbaoDocument } from './congbao.parser';
@@ -16,6 +17,8 @@ export interface SyncCongbaoDocumentResult {
   changed: boolean;
   skippedReason?: string;
   hasFullText: boolean;
+  /** See crawl.service.ts's SyncDocumentResult for what this gates. */
+  nodeSyncOutcome?: 'synced' | 'empty';
 }
 
 /**
@@ -47,6 +50,7 @@ export class CongbaoCrawlService {
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
     private readonly discovery: CongbaoDiscoveryService,
+    private readonly referenceExtraction: ReferenceExtractionService,
   ) {}
 
   /** See crawl.service.ts's syncDocument for why `force`/`runId` are optional — same reasoning, added for the citation cascade. */
@@ -59,7 +63,7 @@ export class CongbaoCrawlService {
     const parsed = parseCongbaoDocument(raw);
 
     try {
-      return await this.repo.getDb().transaction(async (tx) => {
+      const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
         const documentRepo = this.documentRepo.withTx(tx);
         const nodeRepo = this.nodeRepo.withTx(tx);
@@ -80,6 +84,7 @@ export class CongbaoCrawlService {
           relations: parsed.relations,
         });
 
+        let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         if (parsed.fullText !== null) {
           try {
             const syncResult = await nodeRepo.syncNodes(
@@ -90,6 +95,7 @@ export class CongbaoCrawlService {
             if (syncResult.outcome === 'rejected') {
               throw new NodeSyncRejectedError(syncResult.reason);
             }
+            nodeSyncOutcome = syncResult.outcome;
           } catch (err) {
             if (err instanceof NodeSyncRejectedError) throw err;
             // A malformed body shouldn't roll back the already-successful
@@ -101,8 +107,27 @@ export class CongbaoCrawlService {
           }
         }
 
-        return { documentId, changed, hasFullText: parsed.fullText !== null };
+        return {
+          documentId,
+          changed,
+          hasFullText: parsed.fullText !== null,
+          nodeSyncOutcome,
+        };
       });
+
+      if (result.documentId && result.nodeSyncOutcome === 'synced') {
+        try {
+          await this.referenceExtraction.extractAndPersist(
+            result.documentId,
+            parsed.attributes.citation,
+          );
+        } catch (err) {
+          this.logger.warn(
+            `Stage C reference extraction failed for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      return result;
     } catch (err) {
       if (err instanceof NodeSyncRejectedError) {
         this.logger.warn(`Rejected ${url} — ${err.reason}`);

@@ -33,6 +33,7 @@ import { DocumentProcessorHandoffQueueService } from '../job-queue/document-proc
 import { DocumentProcessorHandoffWorkerService } from '../job-queue/document-processor-handoff-worker';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 import { documentProcessorConfig } from '../text-extraction/document-processor.config';
+import { referenceExtractionConfig } from '../reference-extraction/reference-extraction.config';
 
 describe('CrawlModule', () => {
   let moduleRef: TestingModule;
@@ -53,7 +54,11 @@ describe('CrawlModule', () => {
       // makes it genuinely resolvable everywhere, matching production.
       imports: [
         ConfigModule.forRoot({
-          load: [crawlConfig, documentProcessorConfig],
+          load: [
+            crawlConfig,
+            documentProcessorConfig,
+            referenceExtractionConfig,
+          ],
           isGlobal: true,
         }),
         CrawlModule,

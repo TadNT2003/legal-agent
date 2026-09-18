@@ -58,6 +58,7 @@ describe('CrawlService', () => {
   let mockPipelineLog: jest.Mocked<any>;
   let mockTextExtractor: jest.Mocked<any>;
   let mockDownloadService: jest.Mocked<any>;
+  let mockReferenceExtraction: jest.Mocked<any>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -96,6 +97,11 @@ describe('CrawlService', () => {
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
     mockTextExtractor = { extractText: jest.fn() };
     mockDownloadService = { downloadAll: jest.fn() };
+    mockReferenceExtraction = {
+      extractAndPersist: jest
+        .fn()
+        .mockResolvedValue({ unitsProcessed: 0, referencesInserted: 0 }),
+    };
 
     service = new CrawlService(
       mockSitemap,
@@ -105,6 +111,7 @@ describe('CrawlService', () => {
       mockPipelineLog,
       mockTextExtractor,
       mockDownloadService,
+      mockReferenceExtraction,
     );
   });
 
@@ -136,6 +143,63 @@ describe('CrawlService', () => {
       );
       expect(result.documentId).toBe('doc-1');
       expect(result.changed).toBe(true);
+      // §4b: Stage C runs after the transaction commits, gated on
+      // nodeSyncOutcome === 'synced' (the default mockNodeRepo.syncNodes
+      // resolution above).
+      expect(mockReferenceExtraction.extractAndPersist).toHaveBeenCalledWith(
+        'doc-1',
+        '01/2025/QH15',
+      );
+    });
+
+    it('does not call Stage C reference extraction when syncNodes reports "empty" (no full text to walk)', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+      mockNodeRepo.syncNodes.mockResolvedValue({ outcome: 'empty' });
+
+      await service.syncDocument('https://vbpl.vn/doc/123');
+
+      expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
+    });
+
+    it('does not call Stage C reference extraction when the node-tree build failed (no reliable tree to walk)', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+      mockNodeRepo.syncNodes.mockRejectedValue(new Error('Bad body'));
+
+      await service.syncDocument('https://vbpl.vn/doc/123');
+
+      expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
+    });
+
+    it('does not throw and still returns the sync result when Stage C reference extraction itself fails', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.upsertDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        changed: true,
+      });
+      mockReferenceExtraction.extractAndPersist.mockRejectedValue(
+        new Error('Bifrost unreachable'),
+      );
+
+      const result = await service.syncDocument('https://vbpl.vn/doc/123');
+
+      expect(result.documentId).toBe('doc-1');
     });
 
     it('skips document with dia-phuong scope', async () => {
@@ -248,6 +312,7 @@ describe('CrawlService', () => {
             'cấu trúc lạ: 0 Điều node found after parsing the document body',
         }),
       );
+      expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
     });
 
     it('threads force through to repo.upsertDocument', async () => {
@@ -552,8 +617,30 @@ describe('CrawlService', () => {
         citationId: '01/2025/QH15',
         changed: true,
         healedReferences: 0,
+        nodeSyncOutcome: 'synced',
       });
       expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+      // §4b: same post-transaction Stage C wiring as syncDocument.
+      expect(mockReferenceExtraction.extractAndPersist).toHaveBeenCalledWith(
+        'doc-1',
+        '01/2025/QH15',
+      );
+    });
+
+    it('does not call Stage C reference extraction when the update was a no-op (unchanged content_version)', async () => {
+      const raw: RawVbplPage = {} as RawVbplPage;
+      const parsed = makeParsedDoc('trung-uong');
+      mockClient.fetchDocument.mockResolvedValue(raw);
+      mockParseVbplPage.mockReturnValue(parsed);
+      mockRepo.updateDocument.mockResolvedValue({
+        documentId: 'doc-1',
+        citationId: '01/2025/QH15',
+        unchanged: true,
+      });
+
+      await service.updateDocumentByUrl('https://vbpl.vn/doc/123');
+
+      expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
     });
 
     it('rejects (Gate 3) and reports it via the message/citationId error shape, leaving the existing row untouched', async () => {
@@ -584,6 +671,7 @@ describe('CrawlService', () => {
       expect(mockPipelineLog.log).toHaveBeenCalledWith(
         expect.objectContaining({ stage: 'gate3', outcome: 'rejected' }),
       );
+      expect(mockReferenceExtraction.extractAndPersist).not.toHaveBeenCalled();
     });
   });
 

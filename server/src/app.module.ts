@@ -22,6 +22,7 @@ import { OpenSearchModule } from './opensearch/opensearch.module';
 import { opensearchProjectorConfig } from './opensearch/opensearch.config';
 import { pipelineLogConfig } from './pipeline-log/pipeline-log.config';
 import { documentProcessorConfig } from './text-extraction/document-processor.config';
+import { referenceExtractionConfig } from './reference-extraction/reference-extraction.config';
 
 @Module({
   imports: [
@@ -40,6 +41,7 @@ import { documentProcessorConfig } from './text-extraction/document-processor.co
         opensearchProjectorConfig,
         pipelineLogConfig,
         documentProcessorConfig,
+        referenceExtractionConfig,
       ],
       validationSchema: envValidationSchema,
       validationOptions: {

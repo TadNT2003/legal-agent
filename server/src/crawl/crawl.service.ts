@@ -24,6 +24,7 @@ import {
 } from '../persistence/document-node.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 import { DocumentDownloadService } from '../text-extraction/document-download.service';
+import { ReferenceExtractionService } from '../reference-extraction/reference-extraction.service';
 import type { SearchSyncDocumentsDto } from './dto/search-sync-documents.dto';
 
 export interface SyncDocumentResult {
@@ -31,6 +32,12 @@ export interface SyncDocumentResult {
   changed: boolean;
   skippedReason?: string;
   healedReferences: number;
+  /** Set only on the path that actually ran Gate 3 (docs/plan/reference-extraction-plan.vi.md
+   * §4b) — 'synced' gates the post-transaction Stage C call below; absent
+   * (scope/citation-collision skip) or 'empty' (no full text) both mean
+   * "don't run Stage C", same as an explicit 'rejected' would (that path
+   * never reaches this field at all — see the catch block). */
+  nodeSyncOutcome?: 'synced' | 'empty';
 }
 
 export interface UpdateDocumentByUrlResult {
@@ -38,6 +45,8 @@ export interface UpdateDocumentByUrlResult {
   citationId: string;
   changed: boolean;
   healedReferences: number;
+  /** See SyncDocumentResult's own comment on this field. */
+  nodeSyncOutcome?: 'synced' | 'empty';
 }
 
 export interface UpdateDocumentByUrlError {
@@ -112,6 +121,7 @@ export class CrawlService {
     @Inject(DOCUMENT_TEXT_EXTRACTOR)
     private readonly textExtractor: DocumentTextExtractor,
     private readonly downloadService: DocumentDownloadService,
+    private readonly referenceExtraction: ReferenceExtractionService,
   ) {}
 
   /**
@@ -260,7 +270,7 @@ export class CrawlService {
       // upsertDocument -> upsertRelations -> extractTextReferences ->
       // syncNodes sequence runs as one transaction, with syncNodes' own
       // repository swapped to the same tx via withTx.
-      return await this.repo.getDb().transaction(async (tx) => {
+      const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
         const nodeRepo = this.nodeRepo.withTx(tx);
 
@@ -284,6 +294,7 @@ export class CrawlService {
             `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         try {
           const syncResult = await nodeRepo.syncNodes(
             documentId,
@@ -293,11 +304,14 @@ export class CrawlService {
           if (syncResult.outcome === 'rejected') {
             throw new NodeSyncRejectedError(syncResult.reason);
           }
+          nodeSyncOutcome = syncResult.outcome;
         } catch (err) {
           if (err instanceof NodeSyncRejectedError) throw err;
           // A malformed body shouldn't roll back the already-successful
           // document upsert — same per-document resilience as syncAll's
           // try/catch below, just scoped to the node-tree step.
+          // nodeSyncOutcome stays undefined here — Stage C below is skipped
+          // for exactly the same "not confidently synced" reason.
           this.logger.warn(
             `Failed to build document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -311,8 +325,17 @@ export class CrawlService {
         // PATCH /sync/refs/all call — see the scrape/backfill runbook in
         // CLAUDE.md, which now calls this out explicitly for passes driven
         // by individual POST /crawl/url calls.
-        return { documentId, changed, healedReferences: 0 };
+        return { documentId, changed, healedReferences: 0, nodeSyncOutcome };
       });
+
+      if (result.documentId && result.nodeSyncOutcome === 'synced') {
+        await this.runReferenceExtraction(
+          result.documentId,
+          parsed.attributes.citation,
+          url,
+        );
+      }
+      return result;
     } catch (err) {
       if (err instanceof NodeSyncRejectedError) {
         this.logger.warn(`Rejected ${url} — ${err.reason}`);
@@ -333,6 +356,31 @@ export class CrawlService {
         };
       }
       throw err;
+    }
+  }
+
+  /**
+   * Stage C (docs/plan/reference-extraction-plan.vi.md §4b) — deliberately
+   * called AFTER the Gate 3 transaction has already committed, never inside
+   * it: a chat completion takes seconds, not milliseconds, and a failure
+   * here must never roll back an already-successful document/node sync.
+   * Gated on `nodeSyncOutcome === 'synced'` specifically (not just
+   * `documentId` truthy) — 'empty'/undefined both mean there's no
+   * document_node tree to walk yet. Errors are caught and logged here, one
+   * per call site, matching this file's existing per-step resilience
+   * posture (extractTextReferences/syncNodes above do the same).
+   */
+  private async runReferenceExtraction(
+    documentId: string,
+    citation: string,
+    url: string,
+  ): Promise<void> {
+    try {
+      await this.referenceExtraction.extractAndPersist(documentId, citation);
+    } catch (err) {
+      this.logger.warn(
+        `Stage C reference extraction failed for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -371,52 +419,54 @@ export class CrawlService {
       // same reason: a Gate 3 reject on a re-sync must leave the existing
       // row exactly as it was, not overwritten with new-but-structurally-
       // invalid metadata.
-      return await this.repo.getDb().transaction(async (tx) => {
+      const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
         const nodeRepo = this.nodeRepo.withTx(tx);
 
-        const result = await repo.updateDocument(parsed, force);
+        const updateResult = await repo.updateDocument(parsed, force);
 
-        if (result.notFound) {
+        if (updateResult.notFound) {
           this.logger.warn(
-            `Update failed: no document found for citation "${result.citationId}" (URL: ${url})`,
+            `Update failed: no document found for citation "${updateResult.citationId}" (URL: ${url})`,
           );
           return {
-            message: `No document found in the index matching citation "${result.citationId}". Sync it first via POST /crawl/url.`,
-            citationId: result.citationId,
+            message: `No document found in the index matching citation "${updateResult.citationId}". Sync it first via POST /crawl/url.`,
+            citationId: updateResult.citationId,
             url,
           };
         }
 
-        if (result.unchanged) {
+        if (updateResult.unchanged) {
           this.logger.debug(
-            `Update skipped: document "${result.citationId}" unchanged (same content_version).`,
+            `Update skipped: document "${updateResult.citationId}" unchanged (same content_version).`,
           );
           return {
-            documentId: result.documentId,
-            citationId: result.citationId,
+            documentId: updateResult.documentId,
+            citationId: updateResult.citationId,
             changed: false,
             healedReferences: 0,
           };
         }
 
-        await repo.upsertRelations(result.documentId, parsed);
+        await repo.upsertRelations(updateResult.documentId, parsed);
         try {
-          await repo.extractTextReferences(result.documentId, parsed);
+          await repo.extractTextReferences(updateResult.documentId, parsed);
         } catch (err) {
           this.logger.warn(
             `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         try {
           const syncResult = await nodeRepo.syncNodes(
-            result.documentId,
+            updateResult.documentId,
             parsed,
             true,
           );
           if (syncResult.outcome === 'rejected') {
             throw new NodeSyncRejectedError(syncResult.reason);
           }
+          nodeSyncOutcome = syncResult.outcome;
         } catch (err) {
           if (err instanceof NodeSyncRejectedError) throw err;
           this.logger.warn(
@@ -427,12 +477,22 @@ export class CrawlService {
         // batch operations heal once at the end, individual-URL passes need a
         // manual PATCH /sync/refs/all (see CLAUDE.md's runbook).
         return {
-          documentId: result.documentId,
-          citationId: result.citationId,
+          documentId: updateResult.documentId,
+          citationId: updateResult.citationId,
           changed: true,
           healedReferences: 0,
+          nodeSyncOutcome,
         };
       });
+
+      if ('documentId' in result && result.nodeSyncOutcome === 'synced') {
+        await this.runReferenceExtraction(
+          result.documentId,
+          parsed.attributes.citation,
+          url,
+        );
+      }
+      return result;
     } catch (err) {
       if (err instanceof NodeSyncRejectedError) {
         this.logger.warn(`Rejected update ${url} — ${err.reason}`);

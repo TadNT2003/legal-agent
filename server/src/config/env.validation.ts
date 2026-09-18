@@ -63,4 +63,19 @@ export const envValidationSchema = Joi.object({
   DOCUMENT_PROCESSOR_POLL_INTERVAL_MS: Joi.number().default(5000),
   DOCUMENT_PROCESSOR_TEMP_DIR: Joi.string().default('../temp'),
   DOCUMENT_PROCESSOR_WORKER_CONCURRENCY: Joi.number().min(1).default(2),
+
+  // --- Stage C reference extraction (server/src/reference-extraction/, see
+  // docs/plan/reference-extraction-plan.vi.md §5) — required now that
+  // CrawlModule imports ReferenceExtractionModule and the 4 sync points
+  // call it live (§4b/§8 Giai đoạn 4). Same Bifrost gateway document-processor's
+  // own VLM_* vars point at (see document-processor.config.ts), deliberately
+  // under separate env var names — a plain-text classification task has no
+  // reason to share a model pinned for vision/OCR, even when today it's
+  // configured to point at the exact same one.
+  REFERENCE_EXTRACTION_LLM_BASE_URL: Joi.string().uri().required(),
+  REFERENCE_EXTRACTION_LLM_API_KEY: Joi.string().required(),
+  REFERENCE_EXTRACTION_LLM_MODEL: Joi.string().required(),
+  REFERENCE_EXTRACTION_CHUNK_CHARS: Joi.number().min(1).default(12000),
+  REFERENCE_EXTRACTION_MAX_RETRIES: Joi.number().min(1).default(3),
+  REFERENCE_EXTRACTION_MIN_CONFIDENCE: Joi.number().min(0).max(1).default(0),
 });
