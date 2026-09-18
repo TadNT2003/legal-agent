@@ -1208,4 +1208,134 @@ describe('DocumentRepository (SQLite integration)', () => {
       expect(citationRefs.length).toBe(1);
     });
   });
+
+  describe('findDocumentIdByTitle', () => {
+    beforeEach(() => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version) VALUES ('doc-1', '01/2025/QH15', 'Luật Ban hành văn bản quy phạm pháp luật', 'Luật', 'ib-1', '2025-01-01', 'v1')`,
+      );
+    });
+
+    it('resolves an id via fuzzy match on a title that only differs slightly from the stored one', async () => {
+      const result = await repo.findDocumentIdByTitle(
+        'Luật ban hành văn bản quy phạm pháp luật',
+      );
+      expect(result).toBe('doc-1');
+    });
+
+    it('returns null when the query shares no ≥4-char word with any stored title (documented v1 limitation)', async () => {
+      const result = await repo.findDocumentIdByTitle('Bộ luật Dân sự');
+      expect(result).toBeNull();
+    });
+
+    it('returns null when every word in the query is under the 4-char keyword threshold', async () => {
+      const result = await repo.findDocumentIdByTitle('Luật cũ mới');
+      expect(result).toBeNull();
+    });
+
+    it('returns null when no document exists at all', async () => {
+      sqlite.exec('DELETE FROM document');
+      const result = await repo.findDocumentIdByTitle(
+        'Luật Ban hành văn bản quy phạm pháp luật',
+      );
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('insertLlmReference', () => {
+    const baseParams = {
+      sourceDocumentId: 'doc-1',
+      sourceNodeId: 'node-dieu-1',
+      targetDocumentId: 'doc-2',
+      targetNodeId: 'node-dieu-2',
+      referenceType: 'cites' as const,
+      changeType: null,
+      rawCitationText: 'Căn cứ Luật số 02/2025/QH15',
+      sourceCitation: '01/2025/QH15',
+      targetCitation: '02/2025/QH15',
+      confidence: 0.95,
+    };
+
+    it('inserts a new row with extraction_method=llm and the source/target citation columns populated', async () => {
+      const inserted = await repo.insertLlmReference(baseParams);
+      expect(inserted).toBe(true);
+
+      const rows = sqlite
+        .prepare('SELECT * FROM document_reference')
+        .all() as any[];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        source_document_id: 'doc-1',
+        source_node_id: 'node-dieu-1',
+        target_document_id: 'doc-2',
+        target_node_id: 'node-dieu-2',
+        reference_type: 'cites',
+        source_citation: '01/2025/QH15',
+        target_citation: '02/2025/QH15',
+        extraction_method: 'llm',
+        confidence: 0.95,
+      });
+    });
+
+    it('dedups an exact-duplicate call — second insert returns false, only one row exists', async () => {
+      expect(await repo.insertLlmReference(baseParams)).toBe(true);
+      expect(await repo.insertLlmReference(baseParams)).toBe(false);
+
+      const rows = sqlite.prepare('SELECT * FROM document_reference').all();
+      expect(rows).toHaveLength(1);
+    });
+
+    it('§4 dedup key: two rows with the same source/target document + type but DIFFERENT source_node_id are NOT deduped', async () => {
+      await repo.insertLlmReference({
+        ...baseParams,
+        sourceNodeId: 'node-khoan-1',
+      });
+      await repo.insertLlmReference({
+        ...baseParams,
+        sourceNodeId: 'node-khoan-2',
+      });
+
+      const rows = sqlite.prepare('SELECT * FROM document_reference').all();
+      expect(rows).toHaveLength(2);
+    });
+
+    it('§4 dedup key: two rows with the same source (incl. source_node_id) + target document + type but DIFFERENT target_node_id are NOT deduped', async () => {
+      await repo.insertLlmReference({
+        ...baseParams,
+        targetNodeId: 'node-khoan-3',
+      });
+      await repo.insertLlmReference({
+        ...baseParams,
+        targetNodeId: 'node-khoan-5',
+      });
+
+      const rows = sqlite.prepare('SELECT * FROM document_reference').all();
+      expect(rows).toHaveLength(2);
+    });
+
+    it('treats a null target_document_id/target_node_id (dangling) as its own dedup identity, distinct from a resolved one', async () => {
+      await repo.insertLlmReference({
+        ...baseParams,
+        targetDocumentId: null,
+        targetNodeId: null,
+      });
+      await repo.insertLlmReference({
+        ...baseParams,
+        targetDocumentId: null,
+        targetNodeId: null,
+      });
+
+      const rows = sqlite
+        .prepare('SELECT * FROM document_reference')
+        .all() as any[];
+      expect(rows).toHaveLength(1);
+      expect(rows[0].target_document_id).toBeNull();
+      // target_citation stays populated even though target_document_id is
+      // null — the dangling-heal data Stage D reads (reference-extraction-plan.vi.md §3).
+      expect(rows[0].target_citation).toBe('02/2025/QH15');
+    });
+  });
 });

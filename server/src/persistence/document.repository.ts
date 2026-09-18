@@ -1,5 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
+import Fuse from 'fuse.js';
 import {
   and,
   eq,
@@ -26,9 +27,16 @@ import {
   extractVbplInternalId,
   parseVbplDate,
 } from '../crawl/vbpl.parser';
+import { foldDiacritics } from '../utils/text-normalize.util';
 import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, issuingBody, documentReference } from './schema';
 import { documentNode } from './schema/document-node.schema';
+import { sanitizeOrdinalForLtree } from './document-node.repository';
+
+/** Same threshold as utils/document-matcher.ts's own findByTitleFuzzy — kept
+ * in sync deliberately, not re-derived, since both apply Fuse.js over a
+ * foldDiacritics-normalized title with the same "closest match" intent. */
+const TITLE_MATCH_THRESHOLD = 0.4;
 
 /** `eq()` never matches NULL — use this for columns (like changeType) that are legitimately nullable. */
 function nullSafeEq(column: AnyPgColumn, value: string | null) {
@@ -189,6 +197,114 @@ export class DocumentRepository {
       columns: { id: true },
     });
     return row?.id ?? null;
+  }
+
+  /**
+   * Fuzzy title match — Stage C's fallback resolution when a candidate has
+   * no targetCitation, only a bare targetTitle
+   * (docs/plan/reference-extraction-plan.vi.md §3). `document-matcher.ts`
+   * (workflow-A's own fuzzy matcher) can't be reused directly — it's typed
+   * against `ManifestEntry` and assumes the whole candidate set is already
+   * loaded in memory, which doesn't scale to every `document.title` in
+   * Postgres. Same threshold (0.4) and foldDiacritics/Fuse.js combination as
+   * that file, applied over a small ILIKE-narrowed candidate set instead of
+   * a fully in-memory list.
+   *
+   * The ILIKE pre-filter matches the query's own significant words (≥4
+   * chars, up to 5) against the RAW (accented) `title` column — folding
+   * diacritics before this step would break ILIKE, since the stored column
+   * keeps its real accents; folding only happens afterward, symmetrically
+   * on both sides, for the in-memory Fuse.js ranking pass. Known v1
+   * limitation (§3): a query title sharing no ≥4-char word with the real
+   * stored title (different phrasing/word order) returns no candidates at
+   * all, even where Fuse.js would have found a good match given the full
+   * set — upgrading to pg_trgm/GIN is the documented next step if this
+   * proves too lossy; not built at this stage.
+   */
+  async findDocumentIdByTitle(title: string): Promise<string | null> {
+    const keywords = title
+      .trim()
+      .split(/\s+/)
+      .filter((word) => word.length >= 4)
+      .slice(0, 5);
+    if (keywords.length === 0) return null;
+
+    const candidates = await this.db
+      .select({ id: document.id, title: document.title })
+      .from(document)
+      .where(or(...keywords.map((word) => ilike(document.title, `%${word}%`))))
+      .limit(100);
+    if (candidates.length === 0) return null;
+
+    const normalizedQuery = foldDiacritics(title).toLowerCase();
+    const indexed = candidates.map((c) => ({
+      id: c.id,
+      normalizedTitle: foldDiacritics(c.title).toLowerCase(),
+    }));
+    const fuse = new Fuse(indexed, {
+      keys: ['normalizedTitle'],
+      includeScore: true,
+      threshold: TITLE_MATCH_THRESHOLD,
+    });
+    const [best] = fuse.search(normalizedQuery);
+    return best ? best.item.id : null;
+  }
+
+  /**
+   * Node-level target resolution (docs/plan/reference-extraction-plan.vi.md
+   * §3) — finds the document_node row inside `targetDocumentId`'s own tree
+   * that matches an LLM-reported targetNodeLocator, via an ltree
+   * pattern-match query (`path ~ '<pattern>'::lquery`). Confirmed by direct
+   * code search (§3's own note) to be the FIRST ltree pattern-match query
+   * anywhere in this codebase — document-node.repository.ts/
+   * retrieve.service.ts only ever use `path` for `ORDER BY` and in-memory
+   * tree building.
+   *
+   * `*` in the built lquery pattern matches "zero or more labels", so a
+   * bare `dieu` locator (§2's node-level-but-not-deeper case) resolves
+   * correctly whether the target Điều sits at document root or nested under
+   * Phần/Chương/Mục/Tiểu mục. No trailing wildcard is added — the pattern
+   * must match a path ENDING at the requested level, so a Khoản-level
+   * locator resolves to the Khoản's own row, not one of its Điểm children.
+   *
+   * `diem` is only included when `khoan` is also present — a locator with
+   * `diem` set but `khoan` null is malformed (a document_node path can
+   * never have a `diem` segment without a `khoan` segment before it);
+   * dropping the stray `diem` and resolving to the Điều/Khoản level instead
+   * is safer than building a pattern no real path could ever match.
+   *
+   * Returns null — a node-level dangling reference, distinct from the
+   * document-level dangling case (see docs/proposal/stage-d-dangling-ref-healing.md)
+   * — when `locator.dieu` is missing entirely, or when no document_node row
+   * actually matches the built pattern.
+   */
+  async findNodeIdByLocator(
+    targetDocumentId: string,
+    locator: { dieu: string | null; khoan: string | null; diem: string | null },
+  ): Promise<string | null> {
+    if (!locator.dieu) return null;
+
+    const segments = [`dieu${sanitizeOrdinalForLtree(locator.dieu)}`];
+    if (locator.khoan) {
+      segments.push(`khoan${sanitizeOrdinalForLtree(locator.khoan)}`);
+      if (locator.diem) {
+        segments.push(`diem${sanitizeOrdinalForLtree(locator.diem)}`);
+      }
+    }
+    const pattern = `*.${segments.join('.')}`;
+
+    const rows = await this.db
+      .select({ id: documentNode.id })
+      .from(documentNode)
+      .where(
+        and(
+          eq(documentNode.documentId, targetDocumentId),
+          sql`${documentNode.path} ~ ${pattern}::lquery`,
+        ),
+      )
+      .limit(1);
+
+    return rows[0]?.id ?? null;
   }
 
   /**
@@ -622,6 +738,73 @@ export class DocumentRepository {
       rawCitationText: params.rawCitationText,
     });
     return false;
+  }
+
+  private buildLlmReferenceDedupWhere(params: {
+    sourceDocumentId: string;
+    sourceNodeId: string;
+    targetDocumentId: string | null;
+    targetNodeId: string | null;
+    referenceType: (typeof documentReference.$inferInsert)['referenceType'];
+    changeType: (typeof documentReference.$inferInsert)['changeType'];
+  }) {
+    return and(
+      eq(documentReference.sourceDocumentId, params.sourceDocumentId),
+      eq(documentReference.sourceNodeId, params.sourceNodeId),
+      nullSafeEq(documentReference.targetDocumentId, params.targetDocumentId),
+      nullSafeEq(documentReference.targetNodeId, params.targetNodeId),
+      eq(documentReference.referenceType, params.referenceType),
+      nullSafeEq(documentReference.changeType, params.changeType ?? null),
+    );
+  }
+
+  /**
+   * Stage C's own insert path (docs/plan/reference-extraction-plan.vi.md
+   * §4) — deliberately a separate method from insertReferenceIfNotExists/
+   * insertReferenceIfNotExistsCheck above, not a shared rewrite of them:
+   * those two serve the deterministic path scheduled for deletion in a
+   * later phase of the same plan, built around a 4-field dedup key that
+   * predates source_node_id/target_node_id ever being populated. This
+   * method's key is 6 fields (adds source_node_id/target_node_id, §4) — a
+   * genuinely different shape, not just a superset of parameters, so
+   * merging them would cost more in indirection than it would save.
+   *
+   * Returns true if a new row was inserted, false if an equivalent one
+   * already existed — reference-extraction.service.ts uses this to count
+   * how many references a given extraction pass actually added.
+   */
+  async insertLlmReference(params: {
+    sourceDocumentId: string;
+    sourceNodeId: string;
+    targetDocumentId: string | null;
+    targetNodeId: string | null;
+    referenceType: (typeof documentReference.$inferInsert)['referenceType'];
+    changeType: (typeof documentReference.$inferInsert)['changeType'];
+    rawCitationText: string;
+    sourceCitation: string;
+    targetCitation: string | null;
+    confidence: number;
+  }): Promise<boolean> {
+    const existing = await this.db.query.documentReference.findFirst({
+      where: this.buildLlmReferenceDedupWhere(params),
+      columns: { id: true },
+    });
+    if (existing) return false;
+
+    await this.db.insert(documentReference).values({
+      sourceDocumentId: params.sourceDocumentId,
+      sourceNodeId: params.sourceNodeId,
+      targetDocumentId: params.targetDocumentId,
+      targetNodeId: params.targetNodeId,
+      referenceType: params.referenceType,
+      changeType: params.changeType ?? undefined,
+      rawCitationText: params.rawCitationText,
+      sourceCitation: params.sourceCitation,
+      targetCitation: params.targetCitation,
+      extractionMethod: 'llm',
+      confidence: params.confidence,
+    });
+    return true;
   }
 
   /**
