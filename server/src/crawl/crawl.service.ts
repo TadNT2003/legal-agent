@@ -267,9 +267,12 @@ export class CrawlService {
       // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
       // on reject — see document-node.repository.ts's syncNodes and
       // docs/plan/stage-a-implementation-plan.md decision 1 — so the whole
-      // upsertDocument -> upsertRelations -> extractTextReferences ->
-      // syncNodes sequence runs as one transaction, with syncNodes' own
-      // repository swapped to the same tx via withTx.
+      // upsertDocument -> syncNodes sequence runs as one transaction, with
+      // syncNodes' own repository swapped to the same tx via withTx.
+      // (upsertRelations/extractTextReferences used to run here too — removed
+      // once Stage C, docs/plan/reference-extraction-plan.vi.md, became the
+      // sole source of document_reference rows; see runReferenceExtraction
+      // below, called after this transaction commits, not inside it.)
       const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
         const nodeRepo = this.nodeRepo.withTx(tx);
@@ -286,14 +289,6 @@ export class CrawlService {
           };
         }
 
-        await repo.upsertRelations(documentId, parsed);
-        try {
-          await repo.extractTextReferences(documentId, parsed);
-        } catch (err) {
-          this.logger.warn(
-            `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
         let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         try {
           const syncResult = await nodeRepo.syncNodes(
@@ -368,7 +363,7 @@ export class CrawlService {
    * `documentId` truthy) — 'empty'/undefined both mean there's no
    * document_node tree to walk yet. Errors are caught and logged here, one
    * per call site, matching this file's existing per-step resilience
-   * posture (extractTextReferences/syncNodes above do the same).
+   * posture (syncNodes above does the same).
    */
   private async runReferenceExtraction(
     documentId: string,
@@ -448,14 +443,6 @@ export class CrawlService {
           };
         }
 
-        await repo.upsertRelations(updateResult.documentId, parsed);
-        try {
-          await repo.extractTextReferences(updateResult.documentId, parsed);
-        } catch (err) {
-          this.logger.warn(
-            `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
         let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         try {
           const syncResult = await nodeRepo.syncNodes(

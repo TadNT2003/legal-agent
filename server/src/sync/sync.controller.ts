@@ -8,8 +8,10 @@ import {
 } from '@nestjs/swagger';
 import { ListDanglingRefsDto } from './dto/list-dangling-refs.dto';
 import { ListDanglingRefsResponseDto } from './dto/list-dangling-refs-response.dto';
-import { ReExtractTextRefsDto } from './dto/re-extract-text-refs.dto';
-import { ReExtractTextRefsResponseDto } from './dto/re-extract-text-refs-response.dto';
+import { ReExtractLlmRefsDto } from './dto/re-extract-llm-refs.dto';
+import { ReExtractLlmRefsResponseDto } from './dto/re-extract-llm-refs-response.dto';
+import { RebuildNodesDto } from './dto/rebuild-nodes.dto';
+import { RebuildNodesResponseDto } from './dto/rebuild-nodes-response.dto';
 import { SyncRefsBulkByCitationDto } from './dto/sync-refs-bulk-by-citation.dto';
 import { SyncRefsBulkByCitationResponseDto } from './dto/sync-refs-bulk-by-citation-response.dto';
 import { SyncRefsByCitationDto } from './dto/sync-refs-by-citation.dto';
@@ -74,23 +76,45 @@ export class SyncController {
   }
 
   @ApiOperation({
-    summary: 'Re-extract text-based references for a document',
+    summary: 'Re-run Stage C (LLM) reference extraction for a document',
     description:
-      'Re-runs the text-based citation extraction (preamble "Căn cứ" lines ' +
-      'and inline body citations) for an existing document using its stored ' +
-      "raw_source fullText. Inserts any new references that don't already " +
-      'exist — useful when a document was scraped before text extraction ' +
-      'logic existed or was improved, and new target documents have since ' +
-      'been indexed. Returns the count of newly inserted references. Does ' +
-      'not scrape vbpl.vn — operates entirely on existing Postgres data.',
+      'Re-runs LLM-based reference extraction (docs/plan/reference-extraction-plan.vi.md) ' +
+      'for an existing document using its already-persisted document_node tree. ' +
+      'This is the only way to backfill document_reference for documents synced ' +
+      'before Stage C existed, and the general re-run tool afterward (e.g. after a ' +
+      'prompt change). Requires the document to already have a document_node tree ' +
+      "(index_scope: 'full') — a document without one returns zero units/references, " +
+      'not an error. Does not scrape any source — operates entirely on existing ' +
+      'Postgres data plus a live call to the configured Bifrost LLM gateway.',
   })
-  @ApiCreatedResponse({ type: ReExtractTextRefsResponseDto })
-  @ApiNotFoundResponse({
-    description: 'Document not found.',
+  @ApiCreatedResponse({ type: ReExtractLlmRefsResponseDto })
+  @ApiNotFoundResponse({ description: 'Document not found.' })
+  @Post('refs/extract-llm')
+  reExtractLlmRefs(@Body() dto: ReExtractLlmRefsDto) {
+    return this.service.reExtractLlmRefs(dto.documentId);
+  }
+
+  @ApiOperation({
+    summary:
+      'Rebuild a document_node tree from stored full text, then re-run Stage C',
+    description:
+      'Re-parses document.raw_source.fullText into a fresh document_node tree — ' +
+      'no network access to vbpl.vn/congbao.chinhphu.vn/vanban.chinhphu.vn. Exists ' +
+      'to retroactively apply a document-node.parser.ts fix (e.g. the `can_cu` node ' +
+      'type) to already-scraped documents without a full re-scrape. Always forces ' +
+      'the rebuild (ignores document.content_version, since only parser code ' +
+      'changed, not the document itself). Immediately chains Stage C reference ' +
+      'extraction in the same request when the rebuild succeeds — required, not ' +
+      'optional: source_node_id has ON DELETE CASCADE ' +
+      '(docs/plan/reference-extraction-plan.vi.md §3), so the rebuild has already ' +
+      'deleted every document_reference row sourced from this document by the time ' +
+      'this response is built.',
   })
-  @Post('refs/extract')
-  reExtractTextRefs(@Body() dto: ReExtractTextRefsDto) {
-    return this.service.reExtractTextRefs(dto.documentId);
+  @ApiCreatedResponse({ type: RebuildNodesResponseDto })
+  @ApiNotFoundResponse({ description: 'Document not found.' })
+  @Post('nodes/rebuild')
+  rebuildNodes(@Body() dto: RebuildNodesDto) {
+    return this.service.rebuildDocumentNodes(dto.documentId);
   }
 
   @ApiOperation({

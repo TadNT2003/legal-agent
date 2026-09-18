@@ -35,10 +35,13 @@ export interface CongbaoUpsertResult {
  * shape), same "two independent workflows" posture as the rest of this repo
  * — mirrors ChinhPhuDocumentRepository's structure closely. Reuses
  * DocumentRepository.resolveOrCreateIssuingBody (issuing_body is a shared
- * table with no source-specific meaning) and, per Phase 2's "one real reuse
- * point", DocumentRepository.upsertRelations directly (this repository has
- * no relation-writing method of its own — see congbao-crawl.service.ts,
- * which calls documentRepo.upsertRelations itself rather than through here).
+ * table with no source-specific meaning). This repository has no
+ * relation-writing method of its own — congbao-crawl.service.ts used to call
+ * DocumentRepository.upsertRelations directly for that (Phase 2's "one real
+ * reuse point"), removed along with that whole deterministic write path once
+ * Stage C (docs/plan/reference-extraction-plan.vi.md) became the sole source
+ * of document_reference rows; congbao-crawl.service.ts now chains
+ * ReferenceExtractionService instead, same as the other 2 sources.
  *
  * Citation-collision handling mirrors ChinhPhuDocumentRepository's
  * conservative default (never overwrites a citation another source already

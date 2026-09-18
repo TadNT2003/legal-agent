@@ -123,8 +123,6 @@ export class RetrieveService {
       effectiveDate: format(doc.effectiveDate),
       gazettePublishedDate: format(doc.gazettePublishedDate),
       validityStatus,
-      isConsolidated: doc.isConsolidated,
-      consolidatesDocumentId: doc.consolidatesDocumentId,
       sourceUrl: doc.sourceUrl,
     };
   }

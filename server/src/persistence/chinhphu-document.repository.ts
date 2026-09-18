@@ -37,16 +37,22 @@ export interface ChinhPhuUpsertResult {
  * DocumentRepository.resolveOrCreateIssuingBody rather than duplicating it —
  * issuing_body is a shared table with no source-specific meaning.
  *
- * KNOWN LIMITATION, permanent (not a TODO): this repository never writes
- * document_reference rows. vbpl.vn's "Lược đồ" tab gives crawl.service.ts's
- * upsertRelations + extractTextReferences a curated relationship graph plus
- * enough full text to mine inline citations from; vanban.chinhphu.vn has
- * neither — no relationship graph at all, and (until DOCUMENT_TEXT_EXTRACTOR
- * is wired to a real implementation, see document-text-extractor.ts) no
- * body text to extract citations from either. A chinhphu-sourced document
- * therefore has zero outgoing/incoming references in the graph until it is
- * re-synced from vbpl.vn instead (if vbpl.vn ever indexes it) — this
- * repository does not and cannot backfill that gap on its own.
+ * KNOWN LIMITATION, currently permanent but no longer architectural: this
+ * repository itself never writes document_reference rows — that's
+ * chinhphu-crawl.service.ts's job, chaining ReferenceExtractionService
+ * (Stage C, docs/plan/reference-extraction-plan.vi.md) after a successful
+ * document_node sync, same as the vbpl.vn/congbao.chinhphu.vn call sites
+ * (§4b — this is no longer a source-specific gap the way the old
+ * upsertRelations/extractTextReferences deterministic path was, since Stage
+ * C is wired uniformly across all 3 sources). The gap that remains is
+ * upstream of Stage C, not a missing call site: vanban.chinhphu.vn has no
+ * server-rendered full text at all, so parsed.fullText stays null and
+ * nodeSyncOutcome never reaches 'synced', until DOCUMENT_TEXT_EXTRACTOR is
+ * wired to a real implementation (see document-text-extractor.ts) to OCR
+ * its PDF/DOC/RTF attachments. A chinhphu-sourced document therefore has
+ * zero outgoing/incoming references today — but, unlike before, this will
+ * resolve itself automatically the moment that OCR step exists, with no
+ * further change needed here.
  */
 @Injectable()
 export class ChinhPhuDocumentRepository {

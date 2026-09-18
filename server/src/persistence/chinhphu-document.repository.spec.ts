@@ -31,6 +31,11 @@ const docSchema = sqliteTable('document', {
   gazettePublishedDate: text('gazette_published_date'),
   status: text('status'),
   indexScope: text('index_scope').notNull().default('full'),
+  // Deliberately kept even though document.schema.ts's real Postgres
+  // isConsolidated/consolidatesDocumentId columns were dropped (Stage C
+  // superseded the deterministic upsertRelations path that wrote them) —
+  // this repository's own upsertDocument() never wrote these, so removing
+  // them here has zero coverage value and isn't worth touching.
   isConsolidated: integer('is_consolidated', { mode: 'boolean' })
     .notNull()
     .default(false),
@@ -81,8 +86,11 @@ describe('ChinhPhuDocumentRepository (SQLite integration)', () => {
     );
     // Same better-sqlite3 bind-value workaround as
     // congbao-document.repository.spec.ts's own comment explains in full —
-    // document.schema.ts's real Postgres jsonb/boolean columns need
-    // serializing before they reach better-sqlite3's driver.
+    // document.schema.ts's real Postgres jsonb columns need serializing
+    // before they reach better-sqlite3's driver; the boolean->0/1 leg below
+    // is now only exercised by this file's own vestigial isConsolidated
+    // mirror column (see its declaration below), since the real Postgres
+    // column was dropped.
     const origPrepare = sqlite.prepare.bind(sqlite);
     const serializeVal = (v: any) => {
       if (typeof v === 'boolean') return v ? 1 : 0;

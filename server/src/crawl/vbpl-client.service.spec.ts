@@ -168,10 +168,7 @@ describe('VbplClientService', () => {
           title: 'Test Document Title',
           fullText: 'This is the full document text.',
         })
-        .mockResolvedValueOnce([{ label: 'So hieu', value: '123/2024/QD-TTg' }])
-        .mockResolvedValueOnce([
-          { categoryLabel: 'Luon giai', entries: ['Entry A', 'Entry B'] },
-        ]);
+        .mockResolvedValueOnce([{ label: 'So hieu', value: '123/2024/QD-TTg' }]);
 
       const result = await service.fetchDocument(
         'https://vbpl.vn/van-ban/chi-tiet/123',
@@ -183,9 +180,6 @@ describe('VbplClientService', () => {
         title: 'Test Document Title',
         fullText: 'This is the full document text.',
         attributes: [{ label: 'So hieu', value: '123/2024/QD-TTg' }],
-        relations: [
-          { categoryLabel: 'Luon giai', entries: ['Entry A', 'Entry B'] },
-        ],
         originalDocumentUrls: [],
       });
 
@@ -194,7 +188,9 @@ describe('VbplClientService', () => {
         userAgent: 'legal-agent-law-index/1.0',
       });
 
-      expect(mockPage.goto).toHaveBeenCalledTimes(4);
+      // 3 tabs, down from 4 — the "luoc-do" (relations) tab is no longer
+      // fetched at all (docs/plan/reference-extraction-plan.vi.md §4a).
+      expect(mockPage.goto).toHaveBeenCalledTimes(3);
       expect(mockPage.goto).toHaveBeenNthCalledWith(
         1,
         'https://vbpl.vn/van-ban/chi-tiet/123',
@@ -205,13 +201,8 @@ describe('VbplClientService', () => {
         'https://vbpl.vn/van-ban/chi-tiet/123?tabs=thuoc-tinh',
         { waitUntil: 'domcontentloaded' },
       );
-      expect(mockPage.goto).toHaveBeenNthCalledWith(
-        3,
-        'https://vbpl.vn/van-ban/chi-tiet/123?tabs=luoc-do',
-        { waitUntil: 'domcontentloaded' },
-      );
 
-      expect(mockPage.evaluate).toHaveBeenCalledTimes(3);
+      expect(mockPage.evaluate).toHaveBeenCalledTimes(2);
     });
 
     it('bad gateway: throws when page.goto returns a non-ok response', async () => {

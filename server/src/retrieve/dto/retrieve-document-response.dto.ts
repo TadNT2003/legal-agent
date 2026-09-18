@@ -46,16 +46,10 @@ export class RetrieveDocumentResponseDto {
   @ApiProperty({ description: 'Validity status (e.g. "Còn hiệu lực").' })
   validityStatus: string;
 
-  @ApiProperty({
-    description: 'Whether this is a consolidated document (văn bản hợp nhất).',
-  })
-  isConsolidated: boolean;
-
-  @ApiProperty({
-    nullable: true,
-    description: 'UUID of the document this consolidates.',
-  })
-  consolidatesDocumentId: string | null;
+  // isConsolidated/consolidatesDocumentId removed (docs/plan/reference-extraction-plan.vi.md
+  // §5) — "văn bản hợp nhất" is now exposed via document_reference rows with
+  // reference_type: 'consolidates' (GET /retrieve/references), not a
+  // document-level flag/FK here.
 
   @ApiProperty({ description: 'vbpl.vn source URL.' })
   sourceUrl: string;

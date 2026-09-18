@@ -1,15 +1,21 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, eq, ilike, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentRepository } from '../persistence/document.repository';
+import { DocumentNodeRepository } from '../persistence/document-node.repository';
 import { document, documentReference } from '../persistence/schema';
 import { extractCitationFromTitle } from '../crawl/vbpl.parser';
+import { ReferenceExtractionService } from '../reference-extraction/reference-extraction.service';
 import type { SyncRefsResultItem } from './dto/sync-refs-response.dto';
 
 @Injectable()
 export class SyncService {
   private readonly logger = new Logger(SyncService.name);
 
-  constructor(private readonly docRepo: DocumentRepository) {}
+  constructor(
+    private readonly docRepo: DocumentRepository,
+    private readonly nodeRepo: DocumentNodeRepository,
+    private readonly referenceExtraction: ReferenceExtractionService,
+  ) {}
 
   async syncRefsByCitation(citation: string): Promise<{
     documentId: string;
@@ -330,15 +336,20 @@ export class SyncService {
   }
 
   /**
-   * Re-extracts text-based references for an existing document using its
-   * stored raw_source fullText. Re-runs the preamble "Căn cứ" and inline
-   * body citation extraction, inserting any new references that don't
-   * already exist. Returns the count of newly inserted reference rows.
+   * Stage C backfill (docs/plan/reference-extraction-plan.vi.md §4) — the
+   * only path to populate document_reference for the entire corpus synced
+   * before Stage C existed, and the general-purpose "re-run extraction on
+   * this one document" tool afterward. No network dependency: reads the
+   * document_node tree already in Postgres. Requires that tree to already
+   * exist (index_scope: 'full') — a document with none produces
+   * `{unitsProcessed: 0, referencesInserted: 0}`, not an error (see
+   * ReferenceExtractionService.extractAndPersist's own doc comment).
    */
-  async reExtractTextRefs(documentId: string): Promise<{
+  async reExtractLlmRefs(documentId: string): Promise<{
     documentId: string;
     citationId: string;
-    newReferencesInserted: number;
+    unitsProcessed: number;
+    referencesInserted: number;
   }> {
     const doc = await this.docRepo.getDb().query.document.findFirst({
       where: eq(document.id, documentId),
@@ -349,17 +360,114 @@ export class SyncService {
       throw new NotFoundException(`Document ${documentId} not found`);
     }
 
-    const newReferencesInserted =
-      await this.docRepo.reExtractTextReferences(documentId);
+    const result = await this.referenceExtraction.extractAndPersist(
+      documentId,
+      doc.citationId,
+    );
 
     this.logger.log(
-      `Re-extracted text references for ${documentId}: ${newReferencesInserted} new refs`,
+      `Re-extracted LLM references for ${documentId}: ${result.referencesInserted} new refs (${result.unitsProcessed} units processed)`,
     );
 
     return {
       documentId,
       citationId: doc.citationId,
-      newReferencesInserted,
+      ...result,
+    };
+  }
+
+  /**
+   * Rebuilds a document's document_node tree from its stored
+   * raw_source.fullText — no network access (docs/plan/reference-extraction-plan.vi.md
+   * §6b). Exists for two reasons: (1) applying a parser-only fix (e.g. the
+   * `can_cu` node type, §6a) retroactively to already-scraped documents
+   * without re-scraping vbpl.vn/congbao.vn/vanban.chinhphu.vn; (2) backfilling
+   * documents whose document_node tree predates this feature.
+   *
+   * `contentChanged: true` is passed unconditionally to
+   * DocumentNodeRepository.syncNodes — document.content_version never
+   * changes here (only parser code did), so the ordinary "skip if
+   * unchanged" gate would otherwise silently no-op on exactly the case this
+   * endpoint exists for.
+   *
+   * Chains Stage C immediately when the rebuild reports `synced`, in the
+   * same request — not a second call the caller has to remember. This is
+   * required, not optional: `source_node_id` has `ON DELETE CASCADE` (§3),
+   * so `syncNodes`'s delete-and-reinsert has already deleted every
+   * document_reference row that had this document as its source the
+   * instant the rebuild ran — skipping this step would silently lose them
+   * with nothing to regenerate them until some later, unrelated event.
+   * Stage C failing here is caught and logged, not thrown — the rebuild
+   * itself already succeeded and that result still needs to reach the
+   * caller.
+   */
+  async rebuildDocumentNodes(documentId: string): Promise<{
+    documentId: string;
+    citationId: string;
+    nodeSyncOutcome: 'synced' | 'empty' | 'rejected';
+    nodeCount?: number;
+    rejectReason?: string;
+    unitsProcessed?: number;
+    referencesInserted?: number;
+  }> {
+    const doc = await this.docRepo.getDb().query.document.findFirst({
+      where: eq(document.id, documentId),
+      columns: { citationId: true, rawSource: true },
+    });
+
+    if (!doc) {
+      throw new NotFoundException(`Document ${documentId} not found`);
+    }
+
+    const rawSource = doc.rawSource as { fullText: string | null } | null;
+    const syncResult = await this.nodeRepo.syncNodes(
+      documentId,
+      { fullText: rawSource?.fullText ?? null },
+      true,
+    );
+
+    if (syncResult.outcome === 'rejected') {
+      this.logger.warn(
+        `Rebuild rejected (Gate 3) for ${documentId}: ${syncResult.reason}`,
+      );
+      return {
+        documentId,
+        citationId: doc.citationId,
+        nodeSyncOutcome: 'rejected',
+        rejectReason: syncResult.reason,
+      };
+    }
+
+    if (syncResult.outcome === 'empty') {
+      return {
+        documentId,
+        citationId: doc.citationId,
+        nodeSyncOutcome: 'empty',
+      };
+    }
+
+    let unitsProcessed: number | undefined;
+    let referencesInserted: number | undefined;
+    try {
+      const extractResult = await this.referenceExtraction.extractAndPersist(
+        documentId,
+        doc.citationId,
+      );
+      unitsProcessed = extractResult.unitsProcessed;
+      referencesInserted = extractResult.referencesInserted;
+    } catch (err) {
+      this.logger.warn(
+        `Stage C reference extraction failed after rebuilding ${documentId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    return {
+      documentId,
+      citationId: doc.citationId,
+      nodeSyncOutcome: 'synced',
+      nodeCount: syncResult.nodeCount,
+      unitsProcessed,
+      referencesInserted,
     };
   }
 }

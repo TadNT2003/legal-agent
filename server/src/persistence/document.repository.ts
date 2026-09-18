@@ -16,9 +16,6 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
   ParsedVbplDocument,
-  VbplChangeType,
-  VbplReferenceType,
-  VbplRelation,
   VbplSearchFilters,
   VbplSearchResult,
 } from '../crawl/vbpl-document.interface';
@@ -73,11 +70,6 @@ function computeContentVersion(parsed: ParsedVbplDocument): string {
   return hash.digest('hex');
 }
 
-/** Matches citation patterns in body text: "104/2016/QH13", "78/2025/NĐ-CP", "03/2009/TT-BNG", "203/2025/QH15", "216-NQ-QHK4". */
-const CITATION_RE =
-  /\b(\d{1,3}\/\d{4}\/(?:[A-Z]{2,5}(?:-\d+)?-CP|TT-[A-Z]{2,5}|QH\d+|NQ-[A-ZĐ]{1,3}\d+|QĐ-[A-Z]{2,5}))\b/;
-const CITATION_RE_GLOBAL = new RegExp(CITATION_RE.source, 'g');
-
 const VALIDITY_STATUS_MAP: Record<
   string,
   (typeof document.$inferInsert)['status']
@@ -118,11 +110,6 @@ function mapValidityStatus(
   return mapped;
 }
 
-/** Minimal shape upsertRelations actually needs — see that method's own doc comment. */
-export interface RelationSource {
-  relations: VbplRelation[];
-}
-
 export interface UpsertResult {
   documentId: string | null;
   changed: boolean;
@@ -155,22 +142,20 @@ export interface ReferenceRow {
   createdAt: string;
 }
 
-/** Shape written into document.rawSource on every upsert (see upsertDocument
- * below) — kept here so searchLocalDocuments can read it back without an
- * `any` cast. Deliberately holds no date fields: "Ngày hết hiệu lực" now has
- * its own document.expiry_date column (migration 0005), alongside
- * enacted_date/effective_date, rather than being tucked into this jsonb
- * blob — dates are filtered and range-queried, which a real column does and
- * a jsonb key does not. */
-interface DocumentRawSource {
-  /** Null when vbpl.vn has no "Nội dung" tab for this document — see
-   * ParsedVbplDocument.fullText. */
-  fullText: string | null;
-  scrapedAt: string;
-  sourceUrl: string;
-  consolidatesRawTitles: string[];
-  consolidatedIntoRawTitles: string[];
-}
+/**
+ * Shape written into document.rawSource on every upsert (see upsertDocument
+ * below): `{ fullText: string | null, scrapedAt: string, sourceUrl: string }`.
+ * Deliberately holds no date fields: "Ngày hết hiệu lực" now has its own
+ * document.expiry_date column (migration 0005), alongside enacted_date/
+ * effective_date, rather than being tucked into this jsonb blob — dates are
+ * filtered and range-queried, which a real column does and a jsonb key does
+ * not. No longer shrunk from a larger interface here — `consolidatesRawTitles`/
+ * `consolidatedIntoRawTitles` were dropped once "hợp nhất" became a
+ * `reference_type` (Stage C, docs/plan/reference-extraction-plan.vi.md).
+ * Each reader (searchLocalDocuments, sync.service.ts's rebuildDocumentNodes)
+ * casts this shape inline rather than importing a shared interface — no
+ * consumer needs more than 1-2 of these 3 fields at a time.
+ */
 
 @Injectable()
 export class DocumentRepository {
@@ -459,12 +444,6 @@ export class DocumentRepository {
       );
     }
 
-    const isConsolidated =
-      parsed.consolidation.consolidatesRawTitles.length > 0;
-    const consolidatesDocumentId = await this.resolveFirstCitation(
-      parsed.consolidation.consolidatesRawTitles,
-    );
-
     const values = {
       citationId: citation,
       title: parsed.title,
@@ -481,16 +460,11 @@ export class DocumentRepository {
       // open right endpoint, see document.schema.ts's column comment.
       expiryDate: parseVbplDate(parsed.attributes.expiryDateRaw),
       status: mapValidityStatus(parsed.attributes.validityStatusRaw),
-      isConsolidated,
-      consolidatesDocumentId,
       originalDocumentUrls: parsed.originalDocumentUrls,
       rawSource: {
         fullText: parsed.fullText,
         scrapedAt: new Date().toISOString(),
         sourceUrl: parsed.sourceUrl,
-        consolidatesRawTitles: parsed.consolidation.consolidatesRawTitles,
-        consolidatedIntoRawTitles:
-          parsed.consolidation.consolidatedIntoRawTitles,
       },
       contentVersion,
     };
@@ -570,58 +544,6 @@ export class DocumentRepository {
     };
   }
 
-  /**
-   * Persists relations from the outbound (this-document-is-source) side only.
-   * An inbound-labeled relation (e.g. "Văn bản được thay thế") is the exact
-   * mirror of another document's outbound relation ("Văn bản thay thế") — if
-   * that other document is already scraped we resolve and insert it now
-   * (source = the other doc); if not, we skip rather than insert a
-   * null-source row, and rely on that document's own future scrape to
-   * report the same edge from its outbound side. This keeps every inserted
-   * row anchored to a real, known document on at least one side.
-   *
-   * Parameter widened from the concrete `ParsedVbplDocument` to this minimal
-   * structural interface (Phase 2 of docs/plan/stage-a-implementation-plan.md)
-   * — the method only ever reads `parsed.relations`, so any source's own
-   * parsed-document shape satisfies this as long as it already carries
-   * `VbplRelation[]` (congbao.parser.ts maps its own 11-category taxonomy
-   * onto the same shared reference/change-type vocabulary before calling
-   * this, rather than this method growing a second relation-writer).
-   */
-  async upsertRelations(
-    thisDocumentId: string,
-    parsed: RelationSource,
-  ): Promise<void> {
-    for (const rel of parsed.relations) {
-      if (rel.thisDocIsSource) {
-        const targetId = rel.otherDocCitation
-          ? await this.findDocumentIdByCitation(rel.otherDocCitation)
-          : null;
-        await this.insertReferenceIfNotExists({
-          sourceDocumentId: thisDocumentId,
-          targetDocumentId: targetId,
-          referenceType: rel.referenceType,
-          changeType: rel.changeType,
-          rawCitationText: rel.otherDocRawText,
-        });
-        continue;
-      }
-
-      if (!rel.otherDocCitation) continue;
-      const sourceId = await this.findDocumentIdByCitation(
-        rel.otherDocCitation,
-      );
-      if (!sourceId) continue;
-      await this.insertReferenceIfNotExists({
-        sourceDocumentId: sourceId,
-        targetDocumentId: thisDocumentId,
-        referenceType: rel.referenceType,
-        changeType: rel.changeType,
-        rawCitationText: rel.otherDocRawText,
-      });
-    }
-  }
-
   /** Re-resolves document_reference rows left dangling (target unresolved at scrape time) — call periodically, e.g. after each crawl batch. */
   async healDanglingReferences(): Promise<number> {
     const dangling = await this.db.query.documentReference.findMany({
@@ -641,103 +563,6 @@ export class DocumentRepository {
       healed += 1;
     }
     return healed;
-  }
-
-  private async resolveFirstCitation(
-    rawTitles: string[],
-  ): Promise<string | null> {
-    for (const title of rawTitles) {
-      const citation = extractCitationFromTitle(title);
-      if (!citation) continue;
-      const id = await this.findDocumentIdByCitation(citation);
-      if (id) return id;
-    }
-    return null;
-  }
-
-  private async insertReferenceIfNotExists(params: {
-    sourceDocumentId: string;
-    targetDocumentId: string | null;
-    referenceType: VbplReferenceType;
-    changeType: VbplChangeType;
-    rawCitationText: string;
-  }): Promise<void> {
-    // Dedup key: once the target is resolved, (source, target, type, change)
-    // identifies the edge; until then, (source, type, change, rawCitationText)
-    // does, since target is null for every unresolved row on the same source.
-    // changeType is null far more often than not (only `amends` ever sets
-    // one) and eq() doesn't match NULL — nullSafeEq below handles that.
-    const dedupWhere = params.targetDocumentId
-      ? and(
-          eq(documentReference.sourceDocumentId, params.sourceDocumentId),
-          eq(documentReference.targetDocumentId, params.targetDocumentId),
-          eq(documentReference.referenceType, params.referenceType),
-          nullSafeEq(documentReference.changeType, params.changeType),
-        )
-      : and(
-          eq(documentReference.sourceDocumentId, params.sourceDocumentId),
-          isNull(documentReference.targetDocumentId),
-          eq(documentReference.referenceType, params.referenceType),
-          nullSafeEq(documentReference.changeType, params.changeType),
-          eq(documentReference.rawCitationText, params.rawCitationText),
-        );
-
-    const existing = await this.db.query.documentReference.findFirst({
-      where: dedupWhere,
-      columns: { id: true },
-    });
-    if (existing) return;
-
-    await this.db.insert(documentReference).values({
-      sourceDocumentId: params.sourceDocumentId,
-      targetDocumentId: params.targetDocumentId,
-      referenceType: params.referenceType,
-      changeType: params.changeType ?? undefined,
-      rawCitationText: params.rawCitationText,
-    });
-  }
-
-  /**
-   * Like insertReferenceIfNotExists but returns true if the row already
-   * existed, false if it was inserted. Used by reExtractTextReferences
-   * to count newly inserted references.
-   */
-  private async insertReferenceIfNotExistsCheck(params: {
-    sourceDocumentId: string;
-    targetDocumentId: string | null;
-    referenceType: VbplReferenceType;
-    changeType: VbplChangeType;
-    rawCitationText: string;
-  }): Promise<boolean> {
-    const dedupWhere = params.targetDocumentId
-      ? and(
-          eq(documentReference.sourceDocumentId, params.sourceDocumentId),
-          eq(documentReference.targetDocumentId, params.targetDocumentId),
-          eq(documentReference.referenceType, params.referenceType),
-          nullSafeEq(documentReference.changeType, params.changeType),
-        )
-      : and(
-          eq(documentReference.sourceDocumentId, params.sourceDocumentId),
-          isNull(documentReference.targetDocumentId),
-          eq(documentReference.referenceType, params.referenceType),
-          nullSafeEq(documentReference.changeType, params.changeType),
-          eq(documentReference.rawCitationText, params.rawCitationText),
-        );
-
-    const existing = await this.db.query.documentReference.findFirst({
-      where: dedupWhere,
-      columns: { id: true },
-    });
-    if (existing) return true;
-
-    await this.db.insert(documentReference).values({
-      sourceDocumentId: params.sourceDocumentId,
-      targetDocumentId: params.targetDocumentId,
-      referenceType: params.referenceType,
-      changeType: params.changeType ?? undefined,
-      rawCitationText: params.rawCitationText,
-    });
-    return false;
   }
 
   private buildLlmReferenceDedupWhere(params: {
@@ -760,14 +585,11 @@ export class DocumentRepository {
 
   /**
    * Stage C's own insert path (docs/plan/reference-extraction-plan.vi.md
-   * §4) — deliberately a separate method from insertReferenceIfNotExists/
-   * insertReferenceIfNotExistsCheck above, not a shared rewrite of them:
-   * those two serve the deterministic path scheduled for deletion in a
-   * later phase of the same plan, built around a 4-field dedup key that
-   * predates source_node_id/target_node_id ever being populated. This
-   * method's key is 6 fields (adds source_node_id/target_node_id, §4) — a
-   * genuinely different shape, not just a superset of parameters, so
-   * merging them would cost more in indirection than it would save.
+   * §4) — the sole document_reference writer now that the deterministic
+   * path's own insertReferenceIfNotExists/insertReferenceIfNotExistsCheck
+   * (4-field dedup key, predating source_node_id/target_node_id ever being
+   * populated) were deleted alongside upsertRelations/extractTextReferences.
+   * This method's key is 6 fields (adds source_node_id/target_node_id, §4).
    *
    * Returns true if a new row was inserted, false if an equivalent one
    * already existed — reference-extraction.service.ts uses this to count
@@ -805,224 +627,6 @@ export class DocumentRepository {
       confidence: params.confidence,
     });
     return true;
-  }
-
-  /**
-   * Extracts all text-based references: "Căn cứ" preamble lines as
-   * `has_basis`, and inline body citations classified by surrounding
-   * context keywords. Only inserts rows that don't already exist from
-   * vbpl.vn data.
-   */
-  async extractTextReferences(
-    thisDocumentId: string,
-    parsed: ParsedVbplDocument,
-  ): Promise<void> {
-    // No "Nội dung" tab on vbpl.vn means no body text to parse references out
-    // of (see ParsedVbplDocument.fullText) — nothing to extract, not an error.
-    if (parsed.fullText === null) return;
-    await this.extractPreambleReferences(thisDocumentId, parsed.fullText);
-    await this.extractBodyReferences(
-      thisDocumentId,
-      parsed.fullText,
-      parsed.attributes.citation,
-    );
-  }
-
-  /**
-   * Re-extracts text-based references for an existing document using its
-   * stored raw_source fullText. Returns the count of new reference rows
-   * inserted. Useful when a document was scraped before text extraction
-   * logic existed or was improved, and new target documents have since
-   * been indexed into the database.
-   */
-  async reExtractTextReferences(thisDocumentId: string): Promise<number> {
-    const doc = await this.db.query.document.findFirst({
-      where: eq(document.id, thisDocumentId),
-      columns: { citationId: true, rawSource: true },
-    });
-
-    if (!doc) {
-      throw new Error(`Document ${thisDocumentId} not found`);
-    }
-
-    const rawSource = doc.rawSource as DocumentRawSource | null;
-    if (!rawSource?.fullText) {
-      return 0;
-    }
-
-    const ownCitationId = doc.citationId;
-    let inserted = 0;
-
-    const preamble = this.extractPreambleBlock(rawSource.fullText);
-    if (preamble) {
-      const lines = preamble.split('\n');
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.toLowerCase().startsWith('căn cứ')) continue;
-        const citation = this.extractCitationFromBody(trimmed);
-        if (!citation) continue;
-        const targetId = await this.findDocumentIdByCitation(citation);
-        const existed = await this.insertReferenceIfNotExistsCheck({
-          sourceDocumentId: thisDocumentId,
-          targetDocumentId: targetId,
-          referenceType: 'has_basis',
-          changeType: null,
-          rawCitationText: trimmed,
-        });
-        if (!existed) inserted += 1;
-      }
-    }
-
-    const bodyStart = this.findBodyStart(rawSource.fullText);
-    if (bodyStart !== -1) {
-      const body = rawSource.fullText.substring(bodyStart);
-      const matches = [...body.matchAll(CITATION_RE_GLOBAL)];
-      const seen = new Set<string>();
-      for (const m of matches) {
-        const citation = m[0];
-        if (citation === ownCitationId || seen.has(citation)) continue;
-
-        const contextStart = Math.max(0, m.index - 80);
-        const contextEnd = Math.min(
-          body.length,
-          (m.index || 0) + citation.length + 80,
-        );
-        const context = body.substring(contextStart, contextEnd).toLowerCase();
-
-        const refType = this.classifyBodyReference(context);
-        if (refType === null) continue;
-
-        const targetId = await this.findDocumentIdByCitation(citation);
-        const existed = await this.insertReferenceIfNotExistsCheck({
-          sourceDocumentId: thisDocumentId,
-          targetDocumentId: targetId,
-          referenceType: refType,
-          changeType: null,
-          rawCitationText: context.trim(),
-        });
-        if (!existed) inserted += 1;
-        seen.add(citation);
-      }
-    }
-
-    return inserted;
-  }
-
-  private async extractPreambleReferences(
-    thisDocumentId: string,
-    fullText: string,
-  ): Promise<void> {
-    const preamble = this.extractPreambleBlock(fullText);
-    if (!preamble) return;
-
-    const lines = preamble.split('\n');
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.toLowerCase().startsWith('căn cứ')) continue;
-      const citation = this.extractCitationFromBody(trimmed);
-      if (!citation) continue;
-      const targetId = await this.findDocumentIdByCitation(citation);
-      await this.insertReferenceIfNotExists({
-        sourceDocumentId: thisDocumentId,
-        targetDocumentId: targetId,
-        referenceType: 'has_basis',
-        changeType: null,
-        rawCitationText: trimmed,
-      });
-    }
-  }
-
-  private extractPreambleBlock(fullText: string): string | null {
-    const upper = fullText.toUpperCase();
-    const docTypeMarkers = [
-      'NGHỊ ĐỊNH',
-      'LUẬT',
-      'THÔNG TƯ',
-      'QUYẾT ĐỊNH',
-      'LỆNH',
-      'PHÁP LỆNH',
-      'NGHỊ QUYẾT',
-    ];
-    let docTypePos = -1;
-    for (const marker of docTypeMarkers) {
-      const idx = upper.indexOf(marker);
-      if (idx !== -1 && (docTypePos === -1 || idx < docTypePos)) {
-        docTypePos = idx;
-      }
-    }
-    if (docTypePos === -1) return null;
-    const afterDocType = fullText.substring(docTypePos);
-    const firstChapter = afterDocType.search(
-      /[\n\r]\s*CHƯƠNG\s*[\dIVXLC]+[.\s]/i,
-    );
-    if (firstChapter === -1) {
-      return afterDocType.trim();
-    }
-    return afterDocType.substring(0, firstChapter).trim();
-  }
-
-  private extractCitationFromBody(text: string): string | null {
-    const citation = extractCitationFromTitle(text);
-    if (citation) return citation;
-    const directMatch = text.match(CITATION_RE);
-    return directMatch ? directMatch[0] : null;
-  }
-
-  /**
-   * Scans the document body (post-preamble) for inline citations to other
-   * documents. Each match is classified by contextual keywords surrounding
-   * the citation: "sửa đổi"/"bãi bỏ"/"thay thế" → amends/repeals,
-   * "quy định tại"/"theo Điều" → cites (default).
-   */
-  private async extractBodyReferences(
-    thisDocumentId: string,
-    fullText: string,
-    ownCitationId: string,
-  ): Promise<void> {
-    const bodyStart = this.findBodyStart(fullText);
-    if (bodyStart === -1) return;
-    const body = fullText.substring(bodyStart);
-
-    const matches = [...body.matchAll(CITATION_RE_GLOBAL)];
-    const seen = new Set<string>();
-    for (const m of matches) {
-      const citation = m[0];
-      if (citation === ownCitationId || seen.has(citation)) continue;
-
-      const contextStart = Math.max(0, m.index - 80);
-      const contextEnd = Math.min(
-        body.length,
-        (m.index || 0) + citation.length + 80,
-      );
-      const context = body.substring(contextStart, contextEnd).toLowerCase();
-
-      const refType = this.classifyBodyReference(context);
-      if (refType === null) continue;
-
-      const targetId = await this.findDocumentIdByCitation(citation);
-      await this.insertReferenceIfNotExists({
-        sourceDocumentId: thisDocumentId,
-        targetDocumentId: targetId,
-        referenceType: refType,
-        changeType: null,
-        rawCitationText: context.trim(),
-      });
-      seen.add(citation);
-    }
-  }
-
-  private findBodyStart(fullText: string): number {
-    const chapterMatch = fullText.match(/[\n\r]\s*CHƯƠNG\s*[\dIVXLC]+[.\s]/i);
-    return chapterMatch ? chapterMatch.index! + chapterMatch[0].length : -1;
-  }
-
-  private classifyBodyReference(context: string): VbplReferenceType | null {
-    if (/sửa\s+đổi|bổ\s*sung/.test(context)) return 'amends';
-    if (/bãi\s+bỏ|hết\s+hiệu\s+lực/.test(context)) return 'repeals';
-    if (/thay\s+thế/.test(context)) return 'amends';
-    if (/đính\s+chính/.test(context)) return 'corrects';
-    if (/hướng\s+dẫn/.test(context)) return 'guides';
-    return 'cites';
   }
 
   /**
@@ -1324,8 +928,6 @@ export class DocumentRepository {
     effectiveDate: string | null;
     gazettePublishedDate: string | null;
     status: (typeof document.$inferSelect)['status'];
-    isConsolidated: boolean;
-    consolidatesDocumentId: string | null;
     sourceUrl: string;
   } | null> {
     const [row] = await this.db
@@ -1343,8 +945,6 @@ export class DocumentRepository {
         effectiveDate: document.effectiveDate,
         gazettePublishedDate: document.gazettePublishedDate,
         status: document.status,
-        isConsolidated: document.isConsolidated,
-        consolidatesDocumentId: document.consolidatesDocumentId,
         rawSource: document.rawSource,
       })
       .from(document)
@@ -1368,8 +968,6 @@ export class DocumentRepository {
       effectiveDate: row.effectiveDate,
       gazettePublishedDate: row.gazettePublishedDate,
       status: row.status,
-      isConsolidated: row.isConsolidated,
-      consolidatesDocumentId: row.consolidatesDocumentId,
       sourceUrl: rawSource?.sourceUrl ?? '',
     };
   }

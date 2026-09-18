@@ -3,7 +3,6 @@
 // to what congbao.chinhphu.vn actually exposes on its document detail page.
 // See docs/proposal/congbao-source-evaluation.md for the reconnaissance this
 // is built against.
-import type { VbplRelation } from './vbpl-document.interface';
 
 /**
  * congbao.chinhphu.vn's own "Thuộc tính" panel. Unlike vanban.chinhphu.vn,
@@ -64,6 +63,11 @@ export interface ParsedCongbaoDocument {
   fullText: string | null;
   extractionMethod: string | null;
   attachmentFileUrls: string[];
-  /** Already mapped onto the shared VbplReferenceType/VbplChangeType vocabulary via CONGBAO_RELATION_LABEL_MAP (congbao.parser.ts) — the same shape DocumentRepository.upsertRelations' widened RelationSource parameter accepts, so CongbaoCrawlService can call it directly without a congbao-specific relation writer. */
-  relations: VbplRelation[];
+  // relations (CONGBAO_RELATION_LABEL_MAP-mapped) removed here — Stage C
+  // (docs/plan/reference-extraction-plan.vi.md) now extracts document_reference
+  // rows straight from full text instead. RawCongbaoPage.relations below is
+  // deliberately left as-is: congbao's relations render in the same page
+  // load as attributes/downloads (no separate throttled fetch to cut, unlike
+  // vbpl.vn's "luoc-do" tab), so dropping the raw DOM extraction too would be
+  // pure code churn with zero scrape-cost benefit — see that plan's §4a.
 }

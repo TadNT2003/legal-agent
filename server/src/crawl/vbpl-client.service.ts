@@ -18,7 +18,6 @@ import {
 } from './constants';
 import type {
   RawAttributeEntry,
-  RawRelationSection,
   RawVbplPage,
   VbplScope,
   VbplSearchFilters,
@@ -155,7 +154,16 @@ export class VbplClientService implements OnModuleDestroy {
     return parsed;
   }
 
-  /** Loads all 4 relevant tabs for one document and returns the raw (uninterpreted) extraction. */
+  /**
+   * Loads the 3 relevant tabs for one document and returns the raw
+   * (uninterpreted) extraction — down from 4: the "luoc-do" (relations) tab
+   * is no longer fetched at all (docs/plan/reference-extraction-plan.vi.md
+   * §4a) once Stage C became the sole source of document_reference rows,
+   * extracting the same information straight from full text instead of this
+   * tab's separate, curated-but-thin relationship graph — one fewer
+   * throttled page load per document, a real cost cut per earlier evaluation
+   * passes.
+   */
   async fetchDocument(url: string): Promise<RawVbplPage> {
     this.assertTrustedDocumentUrl(url);
     await this.acquireLock();
@@ -174,9 +182,6 @@ export class VbplClientService implements OnModuleDestroy {
       page = await this.throttledGoto(withTabQuery(url, 'thuoc-tinh'));
       const attributes = await page.evaluate(extractAttributes);
 
-      page = await this.throttledGoto(withTabQuery(url, 'luoc-do'));
-      const relations = await page.evaluate(extractRelations);
-
       const originalDocumentUrls = await this.fetchOriginalDocumentUrls(url);
 
       const result: RawVbplPage = {
@@ -185,7 +190,6 @@ export class VbplClientService implements OnModuleDestroy {
         title,
         fullText,
         attributes,
-        relations,
         originalDocumentUrls,
       };
 
@@ -857,18 +861,6 @@ function extractAttributes(): RawAttributeEntry[] {
     .filter((e) => e.label);
 }
 
-function extractRelations(): RawRelationSection[] {
-  const cards = Array.from(document.querySelectorAll('.ant-card'));
-  return cards
-    .map((card) => {
-      const heading = card.querySelector('span.font-bold');
-      const entries = Array.from(card.querySelectorAll('ul li a')).map((a) =>
-        (a as HTMLElement).innerText.trim(),
-      );
-      return {
-        categoryLabel: heading ? (heading as HTMLElement).innerText.trim() : '',
-        entries: entries.filter(Boolean),
-      };
-    })
-    .filter((s) => s.categoryLabel);
-}
+// extractRelations (the "luoc-do" tab's DOM extraction) removed along with
+// the tab fetch itself in fetchDocument above — see that method's doc
+// comment.

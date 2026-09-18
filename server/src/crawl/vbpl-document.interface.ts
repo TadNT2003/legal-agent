@@ -6,16 +6,19 @@ export interface RawAttributeEntry {
   value: string;
 }
 
-export interface RawRelationSection {
-  /** The rendered card heading, e.g. "Văn bản được thay thế (1)" — count still embedded. */
-  categoryLabel: string;
-  /** Raw title text of each linked document; the "--" empty-state placeholder is already excluded. */
-  entries: string[];
-}
+// RawRelationSection (the "luoc-do" tab's raw DOM shape) removed along with
+// the tab fetch itself — see RawVbplPage's own doc comment below.
 
 export type VbplScope = 'trung-uong' | 'dia-phuong' | 'unknown';
 
-/** Everything vbpl-client.service.ts extracts for one document across its 4 tab loads. */
+/**
+ * Everything vbpl-client.service.ts extracts for one document across its 3
+ * tab loads (full text, thuoc-tinh, hien-thi-pdf) — down from 4: the
+ * "luoc-do" (relations) tab is no longer fetched at all once Stage C
+ * (docs/plan/reference-extraction-plan.vi.md) became the sole source of
+ * document_reference rows, extracting the same information straight from
+ * full text instead.
+ */
 export interface RawVbplPage {
   sourceUrl: string;
   scope: VbplScope;
@@ -33,7 +36,6 @@ export interface RawVbplPage {
    * extractScopeTitleAndFullText). */
   fullText: string | null;
   attributes: RawAttributeEntry[];
-  relations: RawRelationSection[];
   /** Direct download URLs for the "Văn bản gốc" tab's scanned original
    * file(s) — present on every document, not just the no-"Nội dung"-tab
    * ones. Captured straight off the network response (see
@@ -63,40 +65,19 @@ export interface ParsedVbplAttributes {
   validityStatusRaw: string | null;
 }
 
-/** Canonical reference_type values this module writes — see law-index plan's Persistence section. */
-export type VbplReferenceType =
-  | 'cites'
-  | 'amends'
-  | 'repeals'
-  | 'corrects'
-  | 'implements'
-  | 'guides'
-  | 'has_basis'
-  | 'explains'
-  | 'promulgates';
+// VbplReferenceType/VbplChangeType/VbplRelation (the shared reference/change-type
+// vocabulary vbpl.parser.ts and congbao.parser.ts both mapped their own
+// relation taxonomies onto) removed along with the deterministic
+// upsertRelations write path they fed (docs/plan/reference-extraction-plan.vi.md
+// §4a) — document_reference.reference_type/change_type (persistence/schema/
+// document-reference.schema.ts) are the canonical enums now, and Stage C's
+// own ExtractedReferenceType/ExtractedChangeType (reference-extraction/
+// llm-reference-extractor.ts) is the equivalent for the new write path.
 
-export type VbplChangeType =
-  'replace' | 'suspend_execution' | 'suspend_effect' | null;
-
-export interface VbplRelation {
-  referenceType: VbplReferenceType;
-  changeType: VbplChangeType;
-  /** true if this document is the source of the edge, false if it's the target. */
-  thisDocIsSource: boolean;
-  /** Raw title text of the other document, as rendered (used for citation extraction + audit trail). */
-  otherDocRawText: string;
-  /** Citation extracted from otherDocRawText via regex, e.g. "03/2009/TT-BNG" — null if none could be found. */
-  otherDocCitation: string | null;
-}
-
-/** Consolidation ("hợp nhất") is tracked separately — it's a document-level flag/FK
- * in the schema, not a document_reference row (see plan's Persistence section). */
-export interface VbplConsolidation {
-  /** This document is itself a hợp nhất of these other documents. */
-  consolidatesRawTitles: string[];
-  /** This document has been consolidated into these other (hợp nhất) documents. */
-  consolidatedIntoRawTitles: string[];
-}
+// VbplConsolidation ("hợp nhất" as a document-level flag/FK) removed —
+// "consolidates" is now a reference_type (Stage C extracts it from full
+// text like every other cross-document reference, docs/plan/reference-extraction-plan.vi.md
+// §5/Bối cảnh), not a field on ParsedVbplDocument.
 
 export interface ParsedVbplDocument {
   sourceUrl: string;
@@ -105,8 +86,6 @@ export interface ParsedVbplDocument {
   /** Null when vbpl.vn has no "Nội dung" tab for this document — see RawVbplPage.fullText. */
   fullText: string | null;
   attributes: ParsedVbplAttributes;
-  relations: VbplRelation[];
-  consolidation: VbplConsolidation;
   /** Direct download URLs for the "Văn bản gốc" scanned original file(s) —
    * see RawVbplPage.originalDocumentFilenames and
    * vbpl.parser.ts's buildOriginalDocumentUrl. */

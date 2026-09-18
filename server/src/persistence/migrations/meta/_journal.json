@@ -64,6 +64,13 @@
       "when": 1789637288453,
       "tag": "0008_dry_odin",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1789705128796,
+      "tag": "0009_glossy_johnny_blaze",
+      "breakpoints": true
     }
   ]
 }

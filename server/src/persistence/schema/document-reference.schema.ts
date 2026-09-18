@@ -130,8 +130,10 @@ export const documentReference = pgTable(
   // The resolved-edge and unresolved-edge *unique* indexes from 0000 were
   // dropped in 0001 due to the NULL-in-unique-index footgun (see below), but
   // plain (non-unique) indexes on the same columns are safe and dramatically
-  // speed up the per-document heal, insertReferenceIfNotExists dedup selects,
-  // and upsertRelations lookups.
+  // speed up the per-document heal and insertLlmReference's dedup selects
+  // (document.repository.ts — Stage C's write path, reference-extraction-plan.vi.md,
+  // which replaced the old insertReferenceIfNotExists/upsertRelations pair
+  // these indexes were originally added for).
   //
   // source_node_id/target_node_id added 2026-08-07 alongside
   // document_node's own new indexes — same missing-index-on-an-FK-column
@@ -160,6 +162,6 @@ export const documentReference = pgTable(
 // up on every re-sync. The proper DB-level fix needs `NULLS NOT DISTINCT`,
 // which drizzle-orm's `uniqueIndex` builder can't express for a *partial*
 // index in the installed version. Deduping at the application layer instead —
-// document.repository.ts's insertReferenceIfNotExists uses the same
-// select-then-insert pattern its resolveOrCreateIssuingBody already does —
-// sidesteps the whole class of NULL-in-unique-index subtleties.
+// document.repository.ts's insertLlmReference (Stage C's write path) uses the
+// same select-then-insert pattern its resolveOrCreateIssuingBody already
+// does — sidesteps the whole class of NULL-in-unique-index subtleties.

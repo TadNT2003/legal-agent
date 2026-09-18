@@ -31,6 +31,11 @@ const docSchema = sqliteTable('document', {
   gazettePublishedDate: text('gazette_published_date'),
   status: text('status'),
   indexScope: text('index_scope').notNull().default('full'),
+  // Deliberately kept even though document.schema.ts's real Postgres
+  // isConsolidated/consolidatesDocumentId columns were dropped (Stage C
+  // superseded the deterministic upsertRelations path that wrote them) —
+  // this repository's own upsertDocument() never wrote these, so removing
+  // them here has zero coverage value and isn't worth touching.
   isConsolidated: integer('is_consolidated', { mode: 'boolean' })
     .notNull()
     .default(false),
@@ -102,10 +107,14 @@ describe('CongbaoDocumentRepository (SQLite integration)', () => {
     // JSON.stringify plain objects before they reach the driver.
     const origPrepare = sqlite.prepare.bind(sqlite);
     const serializeVal = (v: any) => {
-      // better-sqlite3 only binds numbers/strings/bigints/buffers/null —
-      // document.schema.ts's real Postgres isConsolidated is boolean, which
-      // needs converting to 0/1, same as jsonb/array-typed columns need
-      // JSON.stringify below.
+      // better-sqlite3 only binds numbers/strings/bigints/buffers/null.
+      // isConsolidated below is a vestigial sqlite-mirror-only column (the
+      // real Postgres document.isConsolidated/consolidatesDocumentId were
+      // dropped once Stage C's LLM extraction replaced the deterministic
+      // upsertRelations path that used to populate them — kept here only so
+      // this file's docSchema still inserts/reads cleanly); this bool->0/1
+      // conversion is generic and harmless to leave in regardless, same
+      // treatment as jsonb/array-typed columns needing JSON.stringify below.
       if (typeof v === 'boolean') return v ? 1 : 0;
       return typeof v === 'object' && v !== null && !Buffer.isBuffer(v)
         ? JSON.stringify(v)

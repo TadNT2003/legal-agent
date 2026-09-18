@@ -64,11 +64,13 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
  * Also owns congbao.chinhphu.vn (Phase 2 of
  * docs/plan/stage-a-implementation-plan.md) — CongbaoClientService (a real
  * headless browser, same as vbpl.vn — see its own doc comment for why),
- * CongbaoCrawlService, and CongbaoDocumentRepository (persistence/). Reuses
- * DocumentRepository.upsertRelations directly (widened to a minimal
- * RelationSource shape) instead of a third relation-writer, since congbao —
- * unlike vanban.chinhphu.vn — has a real, curated relations graph.
- * CongbaoListingClientService (plain fetch, no browser) +
+ * CongbaoCrawlService, and CongbaoDocumentRepository (persistence/).
+ * CongbaoCrawlService used to call DocumentRepository.upsertRelations
+ * directly for congbao's own curated relations graph — removed along with
+ * that whole deterministic write path once Stage C
+ * (docs/plan/reference-extraction-plan.vi.md) became the sole source of
+ * document_reference rows; ReferenceExtractionModule (imported below)
+ * replaces it. CongbaoListingClientService (plain fetch, no browser) +
  * CongbaoDiscoveryService resolve a bare citation to a congbao URL via
  * binary search over its category-listing pages (Phase 3) —
  * DocumentSyncCascadeService composes all three sources'

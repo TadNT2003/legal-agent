@@ -72,9 +72,7 @@ describe('CrawlService', () => {
     };
     mockRepo = {
       upsertDocument: jest.fn(),
-      upsertRelations: jest.fn(),
       updateDocument: jest.fn(),
-      extractTextReferences: jest.fn().mockResolvedValue(undefined),
       healDanglingReferences: jest.fn(),
       searchLocalDocuments: jest.fn(),
       getDb: jest.fn(),
@@ -135,7 +133,6 @@ describe('CrawlService', () => {
       );
       expect(mockParseVbplPage).toHaveBeenCalledWith(raw);
       expect(mockRepo.upsertDocument).toHaveBeenCalledWith(parsed, false);
-      expect(mockRepo.upsertRelations).toHaveBeenCalledWith('doc-1', parsed);
       expect(mockNodeRepo.syncNodes).toHaveBeenCalledWith(
         'doc-1',
         parsed,

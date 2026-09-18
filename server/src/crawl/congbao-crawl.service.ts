@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { CongbaoDocumentRepository } from '../persistence/congbao-document.repository';
-import { DocumentRepository } from '../persistence/document.repository';
 import {
   DocumentNodeRepository,
   NodeSyncRejectedError,
@@ -23,21 +22,21 @@ export interface SyncCongbaoDocumentResult {
 
 /**
  * Orchestrates a congbao.chinhphu.vn document sync — mirrors
- * chinhphu-crawl.service.ts's syncDocument shape closely, with two real
- * differences: (1) congbao DOES have a curated relations graph (11
- * categories, see congbao.parser.ts), unlike vanban.chinhphu.vn's permanent
- * zero-relations gap, so this calls DocumentRepository.upsertRelations
- * directly — the "one real reuse point" from Phase 2 of
- * docs/plan/stage-a-implementation-plan.md, not a third relation-writer;
- * (2) congbao's text extraction is deterministic PDF/DOCX parsing done
- * inline by CongbaoClientService itself, not a pluggable OCR/VLM port, so
- * there is no DOCUMENT_TEXT_EXTRACTOR-style dependency here at all.
+ * chinhphu-crawl.service.ts's syncDocument shape closely. congbao's text
+ * extraction is deterministic PDF/DOCX parsing done inline by
+ * CongbaoClientService itself, not a pluggable OCR/VLM port, so there is no
+ * DOCUMENT_TEXT_EXTRACTOR-style dependency here at all. Relation extraction
+ * (congbao's own curated 11-category graph, congbao.parser.ts) used to be
+ * written here via DocumentRepository.upsertRelations — removed along with
+ * that whole deterministic write path once Stage C
+ * (docs/plan/reference-extraction-plan.vi.md) became the sole source of
+ * document_reference rows; ReferenceExtractionService below replaces it.
  *
  * Same transactional Gate 3 treatment as crawl.service.ts/
- * chinhphu-crawl.service.ts (Phase 1) — a "cấu trúc lạ" reject must leave
- * zero document/document_node rows, so upsertDocument -> upsertRelations ->
- * syncNodes all run inside one transaction, with a NodeSyncRejectedError
- * thrown from the node-sync step rolling back the whole thing.
+ * chinhphu-crawl.service.ts — a "cấu trúc lạ" reject must leave zero
+ * document/document_node rows, so upsertDocument -> syncNodes both run
+ * inside one transaction, with a NodeSyncRejectedError thrown from the
+ * node-sync step rolling back the whole thing.
  */
 @Injectable()
 export class CongbaoCrawlService {
@@ -46,7 +45,6 @@ export class CongbaoCrawlService {
   constructor(
     private readonly client: CongbaoClientService,
     private readonly repo: CongbaoDocumentRepository,
-    private readonly documentRepo: DocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
     private readonly pipelineLog: PipelineLogService,
     private readonly discovery: CongbaoDiscoveryService,
@@ -65,7 +63,6 @@ export class CongbaoCrawlService {
     try {
       const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
-        const documentRepo = this.documentRepo.withTx(tx);
         const nodeRepo = this.nodeRepo.withTx(tx);
 
         const { documentId, changed, skippedReason } =
@@ -79,10 +76,6 @@ export class CongbaoCrawlService {
             hasFullText: false,
           };
         }
-
-        await documentRepo.upsertRelations(documentId, {
-          relations: parsed.relations,
-        });
 
         let nodeSyncOutcome: 'synced' | 'empty' | undefined;
         if (parsed.fullText !== null) {

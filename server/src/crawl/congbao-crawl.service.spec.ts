@@ -22,7 +22,6 @@ describe('CongbaoCrawlService', () => {
   let service: CongbaoCrawlService;
   let mockClient: jest.Mocked<any>;
   let mockRepo: jest.Mocked<any>;
-  let mockDocumentRepo: jest.Mocked<any>;
   let mockNodeRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
   let mockDiscovery: jest.Mocked<any>;
@@ -40,8 +39,6 @@ describe('CongbaoCrawlService', () => {
     mockRepo.getDb.mockReturnValue({
       transaction: jest.fn((cb: (tx: unknown) => unknown) => cb({})),
     });
-    mockDocumentRepo = { upsertRelations: jest.fn(), withTx: jest.fn() };
-    mockDocumentRepo.withTx.mockReturnValue(mockDocumentRepo);
     mockNodeRepo = {
       syncNodes: jest
         .fn()
@@ -60,7 +57,6 @@ describe('CongbaoCrawlService', () => {
     service = new CongbaoCrawlService(
       mockClient,
       mockRepo,
-      mockDocumentRepo,
       mockNodeRepo,
       mockPipelineLog,
       mockDiscovery,
@@ -68,7 +64,7 @@ describe('CongbaoCrawlService', () => {
     );
   });
 
-  it('syncs a document successfully, upserting relations via DocumentRepository directly', async () => {
+  it('syncs a document successfully and chains Stage C after the transaction commits', async () => {
     mockClient.fetchDocumentPage.mockResolvedValue(makeRaw());
     mockRepo.upsertDocument.mockResolvedValue({
       documentId: 'doc-1',
@@ -80,9 +76,6 @@ describe('CongbaoCrawlService', () => {
     );
 
     expect(mockRepo.upsertDocument).toHaveBeenCalled();
-    expect(mockDocumentRepo.upsertRelations).toHaveBeenCalledWith('doc-1', {
-      relations: [],
-    });
     expect(mockNodeRepo.syncNodes).toHaveBeenCalledWith(
       'doc-1',
       { fullText: 'Điều 1. Test' },
@@ -113,7 +106,6 @@ describe('CongbaoCrawlService', () => {
 
     expect(result.documentId).toBeNull();
     expect(result.skippedReason).toBe('citation already indexed');
-    expect(mockDocumentRepo.upsertRelations).not.toHaveBeenCalled();
     expect(mockNodeRepo.syncNodes).not.toHaveBeenCalled();
   });
 

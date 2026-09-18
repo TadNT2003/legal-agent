@@ -3,190 +3,23 @@ import type {
   ParsedVbplAttributes,
   ParsedVbplDocument,
   RawAttributeEntry,
-  RawRelationSection,
   RawVbplPage,
   RawVbplSearchItem,
   RawVbplSearchResponse,
-  VbplChangeType,
-  VbplConsolidation,
-  VbplReferenceType,
-  VbplRelation,
   VbplSearchResult,
   VbplSearchResultItem,
 } from './vbpl-document.interface';
 
-/**
- * Maps every relation-card heading vbpl.vn actually renders (confirmed against
- * the live site — both the "VĂN BẢN ĐANG XEM" self-referencing card, which
- * lists the outbound/active-voice headings, and the target-document card,
- * which lists the inbound/passive-voice headings) to a canonical
- * reference_type. `thisDocIsSource: true` = the heading is active-voice
- * ("Văn bản X" = this document does X to another); `false` = passive-voice
- * ("Văn bản được/bị X" = another document did X to this one).
- *
- * "Văn bản (được/bị) hợp nhất" is handled separately (see parseConsolidation)
- * since it's a document-level flag/FK in the schema, not a document_reference
- * row. "Văn bản liên quan cùng nội dung" is a content-similarity suggestion,
- * not a legal relationship, and is intentionally excluded — mapped to null.
- */
-const RELATION_LABEL_MAP: Record<
-  string,
-  {
-    referenceType: VbplReferenceType;
-    changeType: VbplChangeType;
-    thisDocIsSource: boolean;
-  } | null
-> = {
-  'Văn bản được hướng dẫn áp dụng': {
-    referenceType: 'guides',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản hướng dẫn áp dụng': {
-    referenceType: 'guides',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được quy định chi tiết, hướng dẫn thi hành': {
-    referenceType: 'implements',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản quy định chi tiết, hướng dẫn thi hành': {
-    referenceType: 'implements',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được sửa đổi bổ sung': {
-    referenceType: 'amends',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản sửa đổi bổ sung': {
-    referenceType: 'amends',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được đính chính': {
-    referenceType: 'corrects',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản đính chính': {
-    referenceType: 'corrects',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được thay thế': {
-    referenceType: 'amends',
-    changeType: 'replace',
-    thisDocIsSource: false,
-  },
-  'Văn bản thay thế': {
-    referenceType: 'amends',
-    changeType: 'replace',
-    thisDocIsSource: true,
-  },
-
-  'Văn bản bị bãi bỏ': {
-    referenceType: 'repeals',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản bãi bỏ': {
-    referenceType: 'repeals',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được dẫn chiếu': {
-    referenceType: 'cites',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản dẫn chiếu': {
-    referenceType: 'cites',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  // "Basis" has no được/bị prefix on either side — direction confirmed by
-  // observation: "Căn cứ ban hành (4)" on a document lists the laws *it*
-  // cites as its own legal authority (outbound); "Văn bản áp dụng" is the
-  // inverse (other documents that cite this one as their basis, inbound).
-  'Căn cứ ban hành': {
-    referenceType: 'has_basis',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-  'Văn bản áp dụng': {
-    referenceType: 'has_basis',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-
-  'Văn bản được giải thích': {
-    referenceType: 'explains',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản giải thích': {
-    referenceType: 'explains',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản bị đình chỉ thi hành': {
-    referenceType: 'amends',
-    changeType: 'suspend_execution',
-    thisDocIsSource: false,
-  },
-  'Văn bản đình chỉ thi hành': {
-    referenceType: 'amends',
-    changeType: 'suspend_execution',
-    thisDocIsSource: true,
-  },
-
-  'Văn bản bị tạm ngưng hiệu lực': {
-    referenceType: 'amends',
-    changeType: 'suspend_effect',
-    thisDocIsSource: false,
-  },
-  'Văn bản tạm ngưng hiệu lực': {
-    referenceType: 'amends',
-    changeType: 'suspend_effect',
-    thisDocIsSource: true,
-  },
-
-  'Văn bản được công bố': {
-    referenceType: 'promulgates',
-    changeType: null,
-    thisDocIsSource: false,
-  },
-  'Văn bản công bố': {
-    referenceType: 'promulgates',
-    changeType: null,
-    thisDocIsSource: true,
-  },
-
-  'Văn bản liên quan cùng nội dung': null,
-};
-
-const CONSOLIDATION_LABELS = {
-  consolidatedInto: 'Văn bản được hợp nhất',
-  consolidates: 'Văn bản hợp nhất',
-};
+// RELATION_LABEL_MAP/CONSOLIDATION_LABELS/parseRelations (which mapped every
+// vbpl.vn relation-card heading to a document_reference row) were removed
+// here once Stage C (docs/plan/reference-extraction-plan.vi.md) became the
+// sole source of document_reference rows, extracting the same information
+// (plus "consolidates", reintroduced as a reference_type) straight from full
+// text instead of vbpl.vn's separate "Lược đồ" tab — see that plan's §4a for
+// the full removal list and vbpl-client.service.ts's fetchDocument for the
+// tab fetch itself being dropped alongside this.
 
 const EMPTY_RELATION_PLACEHOLDER = '--';
-
-/** Strips the trailing " (N)" result-count vbpl.vn appends to every card heading. */
-function stripCount(categoryLabel: string): string {
-  return categoryLabel.replace(/\s*\(\d+\)\s*$/, '').trim();
-}
 
 /**
  * Best-effort extraction of a citation ("45/2019/QH14", "78/2025/NĐ-CP",
@@ -339,58 +172,8 @@ export function parseAttributes(
   };
 }
 
-export function parseRelations(raw: RawRelationSection[]): {
-  relations: VbplRelation[];
-  consolidation: VbplConsolidation;
-} {
-  const relations: VbplRelation[] = [];
-  const consolidatesRawTitles: string[] = [];
-  const consolidatedIntoRawTitles: string[] = [];
-
-  for (const section of raw) {
-    const label = stripCount(section.categoryLabel);
-    const realEntries = section.entries.filter(
-      (e) => e.trim() && e.trim() !== EMPTY_RELATION_PLACEHOLDER,
-    );
-    if (realEntries.length === 0) continue;
-
-    if (label === CONSOLIDATION_LABELS.consolidates) {
-      consolidatesRawTitles.push(...realEntries);
-      continue;
-    }
-    if (label === CONSOLIDATION_LABELS.consolidatedInto) {
-      consolidatedIntoRawTitles.push(...realEntries);
-      continue;
-    }
-
-    const mapping = RELATION_LABEL_MAP[label];
-    if (mapping === undefined) {
-      throw new Error(
-        `Unrecognized vbpl.vn relation category "${label}" — the RELATION_LABEL_MAP in vbpl.parser.ts needs a new entry (or this is a genuinely new relation type vbpl.vn added).`,
-      );
-    }
-    if (mapping === null) continue; // e.g. "Văn bản liên quan cùng nội dung" — intentionally not persisted
-
-    for (const entry of realEntries) {
-      relations.push({
-        referenceType: mapping.referenceType,
-        changeType: mapping.changeType,
-        thisDocIsSource: mapping.thisDocIsSource,
-        otherDocRawText: entry,
-        otherDocCitation: extractCitationFromTitle(entry),
-      });
-    }
-  }
-
-  return {
-    relations,
-    consolidation: { consolidatesRawTitles, consolidatedIntoRawTitles },
-  };
-}
-
 export function parseVbplPage(raw: RawVbplPage): ParsedVbplDocument {
   const attributes = parseAttributes(raw.attributes);
-  const { relations, consolidation } = parseRelations(raw.relations);
 
   return {
     sourceUrl: raw.sourceUrl,
@@ -398,8 +181,6 @@ export function parseVbplPage(raw: RawVbplPage): ParsedVbplDocument {
     title: raw.title,
     fullText: raw.fullText,
     attributes,
-    relations,
-    consolidation,
     // Already real, absolute download URLs by this point — captured
     // directly off the network response in
     // vbpl-client.service.ts's fetchOriginalDocumentUrls, not reconstructed

@@ -6,7 +6,6 @@ import {
   extractVbplInternalId,
   normalizeCitation,
   parseAttributes,
-  parseRelations,
   parseVbplDate,
   parseVbplPage,
   parseVbplSearchPage,
@@ -14,7 +13,6 @@ import {
 } from './vbpl.parser';
 import type {
   RawAttributeEntry,
-  RawRelationSection,
   RawVbplPage,
   RawVbplSearchResponse,
 } from './vbpl-document.interface';
@@ -262,89 +260,14 @@ describe('normalizeCitation', () => {
   });
 });
 
-describe('parseRelations', () => {
-  it('maps an outbound relation with a resolvable citation', () => {
-    const raw: RawRelationSection[] = [
-      {
-        categoryLabel: 'Văn bản thay thế (1)',
-        entries: ['Thông tư số 03/2009/TT-BNG Hướng dẫn dịch...'],
-      },
-    ];
-    const { relations } = parseRelations(raw);
-    expect(relations).toEqual([
-      {
-        referenceType: 'amends',
-        changeType: 'replace',
-        thisDocIsSource: true,
-        otherDocRawText: 'Thông tư số 03/2009/TT-BNG Hướng dẫn dịch...',
-        otherDocCitation: '03/2009/TT-BNG',
-      },
-    ]);
-  });
-
-  it('maps an inbound relation', () => {
-    const raw: RawRelationSection[] = [
-      {
-        categoryLabel: 'Căn cứ ban hành (2)',
-        entries: ['Luật số 63/2025/QH15 Tổ chức Chính phủ'],
-      },
-    ];
-    const { relations } = parseRelations(raw);
-    expect(relations[0]).toMatchObject({
-      referenceType: 'has_basis',
-      thisDocIsSource: true,
-    });
-  });
-
-  it('skips categories whose only entry is the "--" empty-state placeholder', () => {
-    const raw: RawRelationSection[] = [
-      { categoryLabel: 'Văn bản bãi bỏ (0)', entries: ['--'] },
-    ];
-    expect(parseRelations(raw).relations).toEqual([]);
-  });
-
-  it('excludes "Văn bản liên quan cùng nội dung" (not a legal relationship)', () => {
-    const raw: RawRelationSection[] = [
-      {
-        categoryLabel: 'Văn bản liên quan cùng nội dung (3)',
-        entries: ['Something', 'Something else'],
-      },
-    ];
-    expect(parseRelations(raw).relations).toEqual([]);
-  });
-
-  it('splits "Văn bản hợp nhất" / "Văn bản được hợp nhất" into consolidation, not relations', () => {
-    const raw: RawRelationSection[] = [
-      { categoryLabel: 'Văn bản hợp nhất (1)', entries: ['Luật A'] },
-      { categoryLabel: 'Văn bản được hợp nhất (1)', entries: ['Luật B'] },
-    ];
-    const { relations, consolidation } = parseRelations(raw);
-    expect(relations).toEqual([]);
-    expect(consolidation).toEqual({
-      consolidatesRawTitles: ['Luật A'],
-      consolidatedIntoRawTitles: ['Luật B'],
-    });
-  });
-
-  it('throws on an unrecognized category label', () => {
-    const raw: RawRelationSection[] = [
-      { categoryLabel: 'Một danh mục mới lạ (1)', entries: ['X'] },
-    ];
-    expect(() => parseRelations(raw)).toThrow(
-      /Unrecognized vbpl.vn relation category/,
-    );
-  });
-});
-
 describe('parseVbplPage', () => {
-  it('combines scope/title/fullText/attributes/relations/consolidation/originalDocumentUrls', () => {
+  it('combines scope/title/fullText/attributes/originalDocumentUrls', () => {
     const raw: RawVbplPage = {
       sourceUrl: 'https://vbpl.vn/van-ban/chi-tiet/van-ban--101890',
       scope: 'trung-uong',
       title: 'Thông tư số 05/2026/TT-BNG Hướng dẫn dịch Quốc hiệu...',
       fullText: 'Điều 1. Phạm vi điều chỉnh...',
       attributes: ATTRIBUTES,
-      relations: [],
       // Already real, absolute URLs by the time vbpl-client.service.ts hands
       // this off — captured off the network response, not a filename to
       // reconstruct from (see fetchOriginalDocumentUrls).
@@ -357,11 +280,6 @@ describe('parseVbplPage', () => {
     expect(parsed.title).toBe(raw.title);
     expect(parsed.fullText).toBe(raw.fullText);
     expect(parsed.attributes.citation).toBe('05/2026/TT-BNG');
-    expect(parsed.relations).toEqual([]);
-    expect(parsed.consolidation).toEqual({
-      consolidatesRawTitles: [],
-      consolidatedIntoRawTitles: [],
-    });
     expect(parsed.originalDocumentUrls).toEqual(raw.originalDocumentUrls);
   });
 
@@ -372,7 +290,6 @@ describe('parseVbplPage', () => {
       title: 'Thông tư số 05/2026/TT-BNG Hướng dẫn dịch Quốc hiệu...',
       fullText: 'Điều 1. Phạm vi điều chỉnh...',
       attributes: ATTRIBUTES,
-      relations: [],
       originalDocumentUrls: [],
     };
     expect(parseVbplPage(raw).originalDocumentUrls).toEqual([]);

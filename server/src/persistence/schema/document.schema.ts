@@ -1,5 +1,4 @@
 import {
-  boolean,
   date,
   jsonb,
   pgEnum,
@@ -7,7 +6,6 @@ import {
   text,
   timestamp,
   uuid,
-  AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { issuingBody } from './issuing-body.schema';
 
@@ -73,18 +71,17 @@ export const document = pgTable('document', {
   // blocking the whole document from being persisted.
   status: validityStatusEnum('status'),
   indexScope: indexScopeEnum('index_scope').notNull().default('full'),
-  isConsolidated: boolean('is_consolidated').notNull().default(false),
-  // Single FK, same as DBML — lossy for a hợp nhất document that merges more
-  // than one source (rare but real); the full raw title list from vbpl.vn's
-  // "Văn bản hợp nhất" section is kept in rawSource for audit even when only
-  // the first resolved match ends up here. A proper many-to-many
-  // representation is a follow-up, not this pass's scope.
-  consolidatesDocumentId: uuid('consolidates_document_id').references(
-    (): AnyPgColumn => document.id,
-  ),
+  // isConsolidated/consolidatesDocumentId (booleans/FK for "văn bản hợp
+  // nhất") removed here — see document_reference.reference_type's own
+  // `consolidates` value (persistence/schema/document-reference.schema.ts)
+  // for where this moved to and why (docs/plan/reference-extraction-plan.vi.md
+  // §5/Bối cảnh): Stage C now extracts consolidation the same way as every
+  // other cross-document reference, from full text, with no single-FK
+  // one-target limitation.
+  //
   // Stopgap: document_node (and its text_content column) is deferred per the
   // law-index plan, so the full scraped text has nowhere else to live yet.
-  // Shape: { fullText, scrapedAt, sourceUrl, consolidatesRawTitles, consolidatedIntoRawTitles }.
+  // Shape: { fullText, scrapedAt, sourceUrl }.
   rawSource: jsonb('raw_source'),
   // Direct download URLs for vbpl.vn's "Văn bản gốc" tab — the scanned
   // original file(s) vbpl.vn itself renders via its PDF viewer for every

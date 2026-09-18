@@ -1,9 +1,5 @@
 import { createHash } from 'crypto';
-import type {
-  ParsedVbplAttributes,
-  VbplChangeType,
-  VbplReferenceType,
-} from '../crawl/vbpl-document.interface';
+import type { ParsedVbplAttributes } from '../crawl/vbpl-document.interface';
 
 // Test the standalone helper functions from document.repository.ts
 // These are module-scoped (not exported), so we replicate their logic
