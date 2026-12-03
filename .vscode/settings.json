@@ -1,5 +1,9 @@
 {
   "typescript.tsdk": "server/node_modules/typescript/lib",
   "typescript.enablePromptUseWorkspaceTsdk": true,
-  "workbench.colorTheme": "Andromeda"
+  "workbench.colorTheme": "GitHub Dark",
+  "sonarlint.connectedMode.project": {
+    "connectionId": "local-dev-sonarqube",
+    "projectKey": "legal-agent"
+  }
 }
