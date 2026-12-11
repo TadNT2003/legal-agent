@@ -1,4 +1,10 @@
-import type { ExtractedReferenceCandidate } from './llm-reference-extractor';
+import type {
+  ExtractedChangeType,
+  ExtractedReferenceCandidate,
+  ExtractedReferenceType,
+  SourceLocator,
+  TargetNodeLocator,
+} from './llm-reference-extractor';
 
 /**
  * Thrown only by parseLlmResponse, never by anything else in this file —
@@ -17,31 +23,196 @@ function stripCodeFence(raw: string): string {
 }
 
 /**
+ * Every balanced top-level `[...]` span in `text`, in order — string-aware,
+ * so a `]` or `[` inside a quoted rawText never unbalances the scan. Spans
+ * that aren't valid JSON are returned too; the caller decides.
+ */
+function topLevelArraySpans(text: string): string[] {
+  const spans: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (depth > 0 && ch === '"') {
+      inString = true;
+    } else if (ch === '[' || (depth > 0 && ch === '{')) {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (depth > 0 && (ch === ']' || ch === '}')) {
+      depth--;
+      if (depth === 0) spans.push(text.slice(start, i + 1));
+    }
+  }
+  return spans;
+}
+
+/**
+ * Fallback for a response the plain parse rejected: the model wrapped valid
+ * JSON in something — a code fence with text after the closing ```, an
+ * unclosed or closing-only fence, or a second array/remark on the lines
+ * after the first array (both seen in the 2026-12-11 test-stack load).
+ * Concatenates every top-level array that parses; null if none does.
+ */
+function salvageJsonArrays(raw: string): unknown[] | null {
+  let found = false;
+  const items: unknown[] = [];
+  for (const span of topLevelArraySpans(raw)) {
+    try {
+      const parsed: unknown = JSON.parse(span);
+      if (Array.isArray(parsed)) {
+        found = true;
+        items.push(...(parsed as unknown[]));
+      }
+    } catch {
+      // prose that happens to contain brackets — skip it
+    }
+  }
+  return found ? items : null;
+}
+
+const EXTRACTED_REFERENCE_TYPES: ReadonlySet<string> =
+  new Set<ExtractedReferenceType>([
+    'cites',
+    'amends',
+    'repeals',
+    'corrects',
+    'implements',
+    'guides',
+    'has_basis',
+    'explains',
+    'promulgates',
+    'consolidates',
+  ]);
+
+const EXTRACTED_CHANGE_TYPES: ReadonlySet<string> =
+  new Set<ExtractedChangeType>([
+    'replace',
+    'suspend_execution',
+    'suspend_effect',
+  ]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonBlankStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/**
+ * Checks one raw array item against what persistence needs. Returns the
+ * normalized candidate, or the reason it can't be written: a missing or
+ * unknown referenceType, a blank rawText (both NOT NULL columns) or an
+ * unknown changeType (a Postgres enum) would otherwise fail at INSERT time
+ * and surface only as a truncated "Failed query" warning. Optional fields
+ * of the wrong type are normalized to null, not rejected.
+ */
+function validateCandidate(
+  value: unknown,
+): ExtractedReferenceCandidate | string {
+  if (!isPlainObject(value)) return 'not a JSON object';
+
+  const { referenceType, rawText } = value;
+  if (
+    typeof referenceType !== 'string' ||
+    !EXTRACTED_REFERENCE_TYPES.has(referenceType)
+  ) {
+    return `invalid referenceType ${JSON.stringify(referenceType ?? null)}`;
+  }
+  if (typeof rawText !== 'string' || rawText.trim() === '') {
+    return 'missing rawText';
+  }
+  const changeType = value.changeType ?? null;
+  if (
+    changeType !== null &&
+    (typeof changeType !== 'string' || !EXTRACTED_CHANGE_TYPES.has(changeType))
+  ) {
+    return `invalid changeType ${JSON.stringify(changeType)}`;
+  }
+
+  return {
+    rawText,
+    sourceLocator: isPlainObject(value.sourceLocator)
+      ? (value.sourceLocator as unknown as SourceLocator)
+      : null,
+    targetCitation: nonBlankStringOrNull(value.targetCitation),
+    targetTitle: nonBlankStringOrNull(value.targetTitle),
+    targetNodeLocator: isPlainObject(value.targetNodeLocator)
+      ? (value.targetNodeLocator as unknown as TargetNodeLocator)
+      : null,
+    referenceType: referenceType as ExtractedReferenceType,
+    changeType: changeType as ExtractedChangeType | null,
+    confidence:
+      typeof value.confidence === 'number' && Number.isFinite(value.confidence)
+        ? value.confidence
+        : null,
+  };
+}
+
+export interface RejectedCandidate {
+  reason: string;
+  value: unknown;
+}
+
+export interface ParsedLlmResponse {
+  candidates: ExtractedReferenceCandidate[];
+  /** Items dropped by per-candidate validation — for the caller to log. */
+  rejected: RejectedCandidate[];
+}
+
+/**
  * Defensively strips a Markdown code fence the model might wrap its JSON
  * answer in despite the prompt's explicit "không bọc trong code fence"
  * instruction — response_format JSON mode isn't used with this Bifrost
- * deployment (§2), so this is the whole safety net. Throws
- * LlmResponseParseError on anything that isn't a JSON array; does not
- * validate individual candidate fields beyond that — a malformed individual
- * candidate is a resolution-time concern (§3), not a parse-time one.
+ * deployment (§2), so this is the whole safety net. If that plain parse
+ * fails, salvages any top-level JSON arrays from the surrounding text
+ * (salvageJsonArrays). Throws LlmResponseParseError only when no JSON array
+ * can be recovered at all — the caller retries with a format reminder.
+ *
+ * Individual items are then validated (validateCandidate): a malformed item
+ * is dropped into `rejected` rather than failing the whole response, since
+ * the rest of the array is usually fine and a retry would re-extract the
+ * whole unit.
  */
-export function parseLlmResponse(raw: string): ExtractedReferenceCandidate[] {
-  const stripped = stripCodeFence(raw);
-
-  let parsed: unknown;
+export function parseLlmResponse(raw: string): ParsedLlmResponse {
+  let items: unknown[] | null = null;
+  let parseError: unknown;
   try {
-    parsed = JSON.parse(stripped);
+    const parsed: unknown = JSON.parse(stripCodeFence(raw));
+    if (!Array.isArray(parsed)) {
+      throw new LlmResponseParseError('LLM response is not a JSON array');
+    }
+    items = parsed;
   } catch (error) {
+    parseError = error;
+    items = salvageJsonArrays(raw);
+  }
+
+  if (items === null) {
+    if (parseError instanceof LlmResponseParseError) throw parseError;
     throw new LlmResponseParseError(
-      `LLM response is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      `LLM response is not valid JSON: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
     );
   }
 
-  if (!Array.isArray(parsed)) {
-    throw new LlmResponseParseError('LLM response is not a JSON array');
+  const candidates: ExtractedReferenceCandidate[] = [];
+  const rejected: RejectedCandidate[] = [];
+  for (const item of items) {
+    const result = validateCandidate(item);
+    if (typeof result === 'string')
+      rejected.push({ reason: result, value: item });
+    else candidates.push(result);
   }
-
-  return parsed as ExtractedReferenceCandidate[];
+  return { candidates, rejected };
 }
 
 function candidateDedupeKey(c: ExtractedReferenceCandidate): string {

@@ -77,6 +77,26 @@ describe('BifrostReferenceExtractorService', () => {
     expect(callArgs.messages[0].content).toContain('[ĐIỀU 1]\nNội dung');
   });
 
+  it('drops a malformed candidate without retrying, returning the valid ones from the same response', async () => {
+    const create = buildCreateMock();
+    const noType: Partial<ExtractedReferenceCandidate> = {
+      ...SAMPLE_CANDIDATE,
+    };
+    delete noType.referenceType;
+    create.mockResolvedValueOnce(
+      chatCompletion(JSON.stringify([noType, SAMPLE_CANDIDATE])),
+    );
+    const service = new BifrostReferenceExtractorService(
+      buildMockClient(create),
+      MOCK_CONFIG,
+    );
+
+    const result = await service.extractCandidates('[ĐIỀU 1]', 'dieu');
+
+    expect(result).toEqual([SAMPLE_CANDIDATE]);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('builds the can_cu-branch prompt (no Khoản/Điểm label description) when unitType is can_cu', async () => {
     const create = buildCreateMock();
     create.mockResolvedValueOnce(chatCompletion('[]'));

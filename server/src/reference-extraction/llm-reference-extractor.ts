@@ -67,7 +67,7 @@ export interface ExtractedReferenceCandidate {
   targetNodeLocator: TargetNodeLocator | null;
   referenceType: ExtractedReferenceType;
   changeType: ExtractedChangeType | null;
-  confidence: number;
+  confidence: number | null;
 }
 
 /**

@@ -811,7 +811,7 @@ export class DocumentRepository {
     rawCitationText: string;
     sourceCitation: string;
     targetCitation: string | null;
-    confidence: number;
+    confidence: number | null;
   }): Promise<boolean> {
     const existing = await this.db.query.documentReference.findFirst({
       where: this.buildLlmReferenceDedupWhere(params),

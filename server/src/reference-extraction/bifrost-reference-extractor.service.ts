@@ -73,7 +73,13 @@ export class BifrostReferenceExtractorService implements LlmReferenceExtractor {
           reasoning_effort: REASONING_EFFORT_NONE,
         });
         const content = response.choices[0]?.message?.content ?? '';
-        return parseLlmResponse(content);
+        const { candidates, rejected } = parseLlmResponse(content);
+        for (const { reason, value } of rejected) {
+          this.logger.warn(
+            `Dropped a malformed reference candidate (${reason}): ${JSON.stringify(value).slice(0, 300)}`,
+          );
+        }
+        return candidates;
       } catch (error) {
         lastError = error;
         retryAfterParseError = error instanceof LlmResponseParseError;

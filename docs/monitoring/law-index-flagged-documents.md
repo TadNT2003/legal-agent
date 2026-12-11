@@ -384,6 +384,26 @@ Bugs in `DocumentRepository`/`DocumentNodeRepository`, the schema/migrations, or
 SELECT id, citation_id FROM document WHERE index_scope = 'full' ORDER BY citation_id;
 ```
 
+### 29. Stage C rejected salvageable LLM responses and let malformed candidates reach the INSERT
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-11 (code); no backfill needed beyond §28's Stage C re-run                                                                                                     |
+| **Found**         | 2026-12-11, chunk 1 (citations 0–19) of the 200-citation reload on the `test-legal-agent` stack (`../monitoring/stage-abc-eval-candidates-200.json`)                          |
+| **Docs affected** | Chunk 1: 10 `full` documents → 16 parse-error retries, 1 Điều unit lost after all 3 attempts, 1 candidate lost at INSERT                                                             |
+| **DB impact**     | Missing `document_reference` rows only (nothing wrong written); extra LLM calls per retry                                                                                           |
+
+**Symptom:** two kinds of `BifrostReferenceExtractorService` warnings: `Unexpected token '`', "```json …` (9 of 16) and `Unexpected non-whitespace character after JSON at position N (line M column 1)` (7 of 16). Separately, one `Failed to persist a reference candidate … Failed query: insert into "document_reference"`; the Postgres log has the real cause, `null value in column "reference_type" … violates not-null constraint`.
+
+**Root cause:** `parseLlmResponse` stripped a code fence only when it wrapped the *entire* response. A fence followed by a remark, an unclosed fence, a stray closing fence, or a second array on the following lines therefore failed `JSON.parse` even though a complete array was in there. The response was retried with a format reminder, and a unit was lost if all 3 attempts did that. The parser also validated nothing per candidate (by design, per the old doc comment), so a candidate with no `referenceType` was handed to `insertLlmReference` and failed the NOT NULL constraint.
+
+**Fix:** `reference-extraction.parser.ts`:
+- The plain parse is still tried first.
+- If it fails, every balanced top-level JSON array is pulled out of the surrounding text (string-aware) and concatenated. `LlmResponseParseError` is thrown only when none can be recovered.
+- Each item is then validated. Dropped, and logged by the extractor without a retry: a non-object, an unknown or missing `referenceType` (including `defines_term`), a blank `rawText`, or an unknown `changeType`. Wrongly-typed optional fields become `null`, including `confidence`, which is now `number | null`; the column was already nullable.
+
+Regression tests: `reference-extraction.parser.spec.ts` (salvage cases and per-candidate validation) and `bifrost-reference-extractor.service.spec.ts` → "drops a malformed candidate without retrying".
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
