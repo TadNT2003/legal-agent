@@ -361,6 +361,31 @@ Bugs in `DocumentRepository`/`DocumentNodeRepository`, the schema/migrations, or
 
 ---
 
+### 28. Stage C silently dropped every unresolved reference after the first from the same node and type
+
+|                         |                                                                                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ⚠️ Partially resolved — code fixed 2026-12-11; rows already lost are only recovered once Stage C is re-run on existing documents (not done yet)                                                         |
+| **Found**         | 2026-12-11, reading `insertLlmReference`'s dedup key while building Stage D1 ([`../plan/stage-d-implementation-plan.md`](../plan/stage-d-implementation-plan.md)); reproduced with a SQLite probe              |
+| **Docs affected** | Unknown — the lost rows were never written, so they can't be counted from the database. Potentially any `index_scope = 'full'` document whose "Căn cứ" preamble or a single Điều names 2+ documents not yet in the corpus |
+| **DB impact**     | `document_reference` under-counts dangling references, so the 3,017-row dangling baseline from the 2026-09-22 integration evaluation is low, and Stage D can never heal rows that don't exist        |
+
+**Symptom:** a `can_cu` node reading "Căn cứ Luật A …; Căn cứ Luật B …", with neither A nor B scraped yet, produced one `has_basis` row (for A), not two. Same for any Điều that cites, amends or repeals several not-yet-scraped documents with one reference type.
+
+**Root cause:** `DocumentRepository.insertLlmReference` dedups on source document + source node + `target_document_id` + `target_node_id` + reference type + change type. While a target is unresolved, both target columns are null, so the key no longer said *which* target the row was about: the second unresolved reference from the same node and type matched the first and was skipped as a "duplicate". `target_citation` — written precisely so Stage D can heal these rows — wasn't part of the key. Resolved references were unaffected (their `target_document_id` differs).
+
+**Fix:** `buildLlmReferenceDedupWhere` (now shared by Stage C's insert and Stage D1's heal) identifies the target by `target_document_id` once resolved and by `target_citation` while unresolved. The citation is deliberately not part of the key once resolved (one target reached once by citation and once by title is one reference). Regression tests: `document.repository.integration.spec.ts` → `insertLlmReference` → "keeps dangling references to DIFFERENT target citations from the same node apart", plus two tests pinning the resolved-target and title-only behavior.
+
+**Known remainder (not fixable without a schema change):** title-only unresolved references (no `target_document_id`, no `target_citation`) still collapse per node and type. No stable target identity is stored for them; `raw_citation_text` can't serve, because it varies between LLM runs and Stage C re-runs on unchanged documents (where `syncNodes` keeps the tree and still reports `synced`) depend on this key to stay idempotent.
+
+**Recovery, not yet run:** re-run Stage C on existing `index_scope = 'full'` documents with `POST /sync/refs/extract-llm` (one LLM pass per document). Under the new key, existing rows dedup against themselves and only the missing ones get inserted. **Don't use `POST /sync/nodes/rebuild` for this:** it mints new node UUIDs, and `target_node_id`'s `ON DELETE SET NULL` would turn every inbound node-level reference from *other* documents dangling. Residual risk: if the LLM spells a citation differently on the re-run, that reference gets a second dangling row. Run the recovery **before** taking the Stage D1 baseline, so that baseline counts the full backlog. Candidate documents:
+
+```sql
+SELECT id, citation_id FROM document WHERE index_scope = 'full' ORDER BY citation_id;
+```
+
+---
+
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
 
 ### 27. vbpl.vn blocks outbound requests from some container/dev environments — real Playwright included — while congbao/vanban stay reachable

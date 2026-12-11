@@ -668,6 +668,9 @@ export class DocumentRepository {
           sourceDocumentId: row.sourceDocumentId,
           sourceNodeId: row.sourceNodeId,
           targetDocumentId,
+          // Unused once targetDocumentId is set: a resolved target is
+          // identified by its document id alone.
+          targetCitation: null,
           targetNodeId: null,
           referenceType: row.referenceType,
           changeType: row.changeType,
@@ -770,19 +773,39 @@ export class DocumentRepository {
    * change to what counts as "the same reference" applies to both. Source
    * ids are null-safe only for the D1 caller (legacy rows); Stage C always
    * passes non-null values, for which nullSafeEq is identical to eq.
+   *
+   * The target is identified by target_document_id once resolved, and by
+   * target_citation only while it isn't. Without the citation fallback,
+   * every unresolved reference from one node with the same type collapsed
+   * into a single row ("Căn cứ Luật A; Căn cứ Luật B", neither in the
+   * corpus yet, kept only A). The citation is deliberately NOT part of the
+   * key once resolved: the same target reached once by citation and once by
+   * title is one reference. Title-only unresolved references (no document,
+   * no citation) still collapse — no stable identity is stored for them,
+   * and raw_citation_text can't serve, since it varies between LLM runs and
+   * Stage C re-runs on unchanged documents rely on this key to stay
+   * idempotent.
    */
   private buildLlmReferenceDedupWhere(params: {
     sourceDocumentId: string | null;
     sourceNodeId: string | null;
     targetDocumentId: string | null;
+    targetCitation: string | null;
     targetNodeId: string | null;
     referenceType: (typeof documentReference.$inferInsert)['referenceType'];
     changeType: (typeof documentReference.$inferInsert)['changeType'];
   }) {
+    const target =
+      params.targetDocumentId !== null
+        ? eq(documentReference.targetDocumentId, params.targetDocumentId)
+        : and(
+            isNull(documentReference.targetDocumentId),
+            nullSafeEq(documentReference.targetCitation, params.targetCitation),
+          );
     return and(
       nullSafeEq(documentReference.sourceDocumentId, params.sourceDocumentId),
       nullSafeEq(documentReference.sourceNodeId, params.sourceNodeId),
-      nullSafeEq(documentReference.targetDocumentId, params.targetDocumentId),
+      target,
       nullSafeEq(documentReference.targetNodeId, params.targetNodeId),
       eq(documentReference.referenceType, params.referenceType),
       nullSafeEq(documentReference.changeType, params.changeType ?? null),
@@ -795,7 +818,9 @@ export class DocumentRepository {
    * path's own insertReferenceIfNotExists/insertReferenceIfNotExistsCheck
    * (4-field dedup key, predating source_node_id/target_node_id ever being
    * populated) were deleted alongside upsertRelations/extractTextReferences.
-   * This method's key is 6 fields (adds source_node_id/target_node_id, §4).
+   * Key: source document + source node + target identity (document id,
+   * or target_citation while unresolved — see buildLlmReferenceDedupWhere)
+   * + target node + reference type + change type.
    *
    * Returns true if a new row was inserted, false if an equivalent one
    * already existed — reference-extraction.service.ts uses this to count

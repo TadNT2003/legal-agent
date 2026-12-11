@@ -912,6 +912,82 @@ describe('DocumentRepository (SQLite integration)', () => {
       // null — the dangling-heal data Stage D reads (reference-extraction-plan.vi.md §3).
       expect(rows[0].target_citation).toBe('02/2025/QH15');
     });
+
+    // Typed view of the file-level `sqlite` handle, whose type the linter
+    // can't resolve.
+    const targetCitations = (): (string | null)[] =>
+      (
+        (
+          sqlite as {
+            prepare(sql: string): { all(): unknown[] };
+          }
+        )
+          .prepare(
+            'SELECT target_citation FROM document_reference ORDER BY target_citation',
+          )
+          .all() as { target_citation: string | null }[]
+      ).map((r) => r.target_citation);
+
+    // Regression: while the target is unresolved, the key used to ignore
+    // target_citation, so "Căn cứ Luật A; Căn cứ Luật B" from one can_cu
+    // node (neither law in the corpus yet) kept only the first row.
+    it('keeps dangling references to DIFFERENT target citations from the same node apart', async () => {
+      const dangling = {
+        ...baseParams,
+        referenceType: 'has_basis' as const,
+        targetDocumentId: null,
+        targetNodeId: null,
+      };
+      expect(
+        await repo.insertLlmReference({
+          ...dangling,
+          targetCitation: '11/2001/QH10',
+        }),
+      ).toBe(true);
+      expect(
+        await repo.insertLlmReference({
+          ...dangling,
+          targetCitation: '22/2002/QH10',
+        }),
+      ).toBe(true);
+
+      expect(targetCitations()).toEqual(['11/2001/QH10', '22/2002/QH10']);
+    });
+
+    it('identifies a resolved reference by its target document alone — the citation it was resolved from does not split it', async () => {
+      // e.g. one candidate carried the citation, a later re-run only the
+      // title, and both resolved to the same document.
+      await repo.insertLlmReference(baseParams);
+      expect(
+        await repo.insertLlmReference({ ...baseParams, targetCitation: null }),
+      ).toBe(false);
+
+      expect(targetCitations()).toEqual(['02/2025/QH15']);
+    });
+
+    // Known limitation, pinned so changing it is deliberate: with neither a
+    // target document nor a citation there is no stable target identity in
+    // storage (raw_citation_text varies between LLM runs, and Stage C
+    // re-runs on unchanged documents rely on this key to stay idempotent).
+    it('still collapses title-only dangling references from the same node and type', async () => {
+      const titleOnly = {
+        ...baseParams,
+        targetDocumentId: null,
+        targetNodeId: null,
+        targetCitation: null,
+      };
+      await repo.insertLlmReference({
+        ...titleOnly,
+        rawCitationText: 'Căn cứ Bộ luật Dân sự',
+      });
+      expect(
+        await repo.insertLlmReference({
+          ...titleOnly,
+          rawCitationText: 'Căn cứ Luật Đất đai',
+        }),
+      ).toBe(false);
+      expect(targetCitations()).toEqual([null]);
+    });
   });
 
   // Stage D, D1 (docs/plan/stage-d-implementation-plan.md).

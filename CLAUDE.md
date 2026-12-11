@@ -123,7 +123,10 @@ The `DOCUMENT_TEXT_EXTRACTOR` port (`crawl/document-text-extractor.ts`) is bound
 `reference_type` values: `cites`, `amends`, `repeals`, `corrects`, `implements`, `guides`, `has_basis`, `explains`, `promulgates`, `consolidates`, `defines_term`. Every row carries a confidence score; there is no threshold filter, everything is written. Rows also carry `source_citation`/`target_citation` columns (with an index on `target_citation` that Stage D is meant to use).
 
 Mechanics that matter when touching this:
-- `insertLlmReference` **only inserts**. It dedups on a 6-field key that includes `targetNodeId`, so re-running extraction to "fill in" a node-level dangling row creates a duplicate unless the old row is deleted first.
+- `insertLlmReference` **only inserts**. It dedups on source document + source node + target identity + `targetNodeId` + reference type + change type, where the target identity is `target_document_id` once resolved and `target_citation` while not (`buildLlmReferenceDedupWhere`, shared with Stage D1).
+  - Re-running extraction to "fill in" a node-level dangling row therefore creates a duplicate unless the old row is deleted first.
+  - Stage C re-runs on unchanged documents (where `syncNodes` keeps the tree and still reports `synced`) depend on this key to stay idempotent, so never add `raw_citation_text` to it: that text varies between LLM runs.
+  - Title-only unresolved references still collapse per node and type (flagged-documents §28).
 - `document_reference.source_node_id` is `ON DELETE CASCADE`. Any node-tree rebuild therefore deletes every reference sourced from that document, which is why `POST /sync/nodes/rebuild` always re-runs Stage C in the same request.
 - `target_node_id` is `ON DELETE SET NULL`, and node rebuilds mint new UUIDs. So rebuilding a *target* document turns inbound node-level references dangling. This is one of Stage D's three dangling categories.
 
