@@ -378,7 +378,17 @@ Bugs in `DocumentRepository`/`DocumentNodeRepository`, the schema/migrations, or
 
 **Known remainder (not fixable without a schema change):** title-only unresolved references (no `target_document_id`, no `target_citation`) still collapse per node and type. No stable target identity is stored for them; `raw_citation_text` can't serve, because it varies between LLM runs and Stage C re-runs on unchanged documents (where `syncNodes` keeps the tree and still reports `synced`) depend on this key to stay idempotent.
 
-**Recovery, not yet run:** re-run Stage C on existing `index_scope = 'full'` documents with `POST /sync/refs/extract-llm` (one LLM pass per document). Under the new key, existing rows dedup against themselves and only the missing ones get inserted. **Don't use `POST /sync/nodes/rebuild` for this:** it mints new node UUIDs, and `target_node_id`'s `ON DELETE SET NULL` would turn every inbound node-level reference from *other* documents dangling. Residual risk: if the LLM spells a citation differently on the re-run, that reference gets a second dangling row. Run the recovery **before** taking the Stage D1 baseline, so that baseline counts the full backlog. Candidate documents:
+**Recovery, not yet run:** re-run Stage C on existing `index_scope = 'full'` documents with `POST /sync/refs/extract-llm` (one LLM pass per document). Under the new key, existing rows dedup against themselves and only the missing ones get inserted. **Don't use `POST /sync/nodes/rebuild` for this:** it mints new node UUIDs, and `target_node_id`'s `ON DELETE SET NULL` would turn every inbound node-level reference from *other* documents dangling. Residual risk: if the LLM spells a citation differently on the re-run, that reference gets a second dangling row.
+
+**Measured 2026-12-11, and larger than expected:** re-running Stage C on chunk 1's 10 `full` documents (test stack, one pass already done with the same dedup key) added **91 rows to 179 (+51%)**.
+- 32 new rows repeat an existing row's `raw_citation_text` from the same document with a different key:
+  - 21: `reference_type` flipped between runs (`cites`/`implements`/`guides`/`has_basis` swaps)
+  - 7: target resolved differently
+  - 4: different source node
+  - These are semantic duplicates: one reference, classified two ways.
+- The other 59 were never extracted in the first pass.
+
+An additive re-run therefore mostly accumulates run-to-run LLM variance on top of recovering lost rows. Prefer delete-then-re-extract, the approach Stage D2 already plans, when a clean single pass matters. Run the recovery **before** taking the Stage D1 baseline, so that baseline counts the full backlog. Candidate documents:
 
 ```sql
 SELECT id, citation_id FROM document WHERE index_scope = 'full' ORDER BY citation_id;
