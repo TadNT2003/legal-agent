@@ -1,9 +1,10 @@
 {
   "typescript.tsdk": "server/node_modules/typescript/lib",
   "typescript.enablePromptUseWorkspaceTsdk": true,
-  "workbench.colorTheme": "GitHub Dark",
-  "sonarlint.connectedMode.project": {
-    "connectionId": "local-dev-sonarqube",
-    "projectKey": "legal-agent"
-  }
+  "workbench.colorTheme": "Kimbie Dark",
+  "js/ts.tsdk.path": "server/node_modules/typescript/lib",
+  "python.analysis.excludeLibraryDiagnostics": true,
+  "python.analysis.exclude": [
+    "test-data"
+  ]
 }
