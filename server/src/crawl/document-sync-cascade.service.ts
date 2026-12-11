@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { DocumentRepository } from '../persistence/document.repository';
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { DocumentLevelHealService } from '../reference-healing/document-level-heal.service';
 import { CrawlService, type SyncDocumentResult } from './crawl.service';
 import {
   ChinhPhuCrawlService,
@@ -77,6 +78,7 @@ export class DocumentSyncCascadeService {
     private readonly chinhPhuCrawl: ChinhPhuCrawlService,
     private readonly documentRepo: DocumentRepository,
     private readonly pipelineLog: PipelineLogService,
+    private readonly documentLevelHeal: DocumentLevelHealService,
   ) {}
 
   async syncByCitation(
@@ -216,7 +218,7 @@ export class DocumentSyncCascadeService {
 
   /**
    * Mirrors CrawlService.syncDocumentsBatch's own per-item try/catch +
-   * unconditional onProgress + trailing healDanglingReferences() pattern —
+   * unconditional onProgress + trailing dangling-reference heal pattern —
    * see that method's doc comment.
    */
   async syncByCitationsBatch(
@@ -253,7 +255,11 @@ export class DocumentSyncCascadeService {
       options?.onProgress?.(i + 1, citations.length);
     }
 
-    summary.healedReferences = await this.documentRepo.healDanglingReferences();
+    // Stage D1 (reference-healing/): heals from target_citation, not a regex
+    // over raw_citation_text.
+    summary.healedReferences = (
+      await this.documentLevelHeal.heal()
+    ).healedReferences;
     return summary;
   }
 }

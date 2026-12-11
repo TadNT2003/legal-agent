@@ -9,6 +9,7 @@ import { DocumentNodeRepository } from '../persistence/document-node.repository'
 import { DocumentRepository } from '../persistence/document.repository';
 import { PipelineLogModule } from '../pipeline-log/pipeline-log.module';
 import { ReferenceExtractionModule } from '../reference-extraction/reference-extraction.module';
+import { ReferenceHealingModule } from '../reference-healing/reference-healing.module';
 import { TextExtractionModule } from '../text-extraction/text-extraction.module';
 import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
@@ -97,6 +98,8 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
     TextExtractionModule,
     DocumentProcessorHandoffQueueModule,
     ReferenceExtractionModule,
+    // End-of-batch dangling-reference heal (Stage D1).
+    ReferenceHealingModule,
   ],
   controllers: [CrawlController],
   providers: [

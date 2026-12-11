@@ -23,11 +23,7 @@ import type {
   VbplSearchFilters,
   VbplSearchResult,
 } from '../crawl/vbpl-document.interface';
-import {
-  extractCitationFromTitle,
-  extractVbplInternalId,
-  parseVbplDate,
-} from '../crawl/vbpl.parser';
+import { extractVbplInternalId, parseVbplDate } from '../crawl/vbpl.parser';
 import { foldDiacritics } from '../utils/text-normalize.util';
 import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, issuingBody, documentReference } from './schema';
@@ -584,27 +580,6 @@ export class DocumentRepository {
       citationId,
       changed: result.changed,
     };
-  }
-
-  /** Re-resolves document_reference rows left dangling (target unresolved at scrape time) — call periodically, e.g. after each crawl batch. */
-  async healDanglingReferences(): Promise<number> {
-    const dangling = await this.db.query.documentReference.findMany({
-      where: isNull(documentReference.targetDocumentId),
-    });
-
-    let healed = 0;
-    for (const row of dangling) {
-      const citation = extractCitationFromTitle(row.rawCitationText);
-      if (!citation) continue;
-      const targetId = await this.findDocumentIdByCitation(citation);
-      if (!targetId) continue;
-      await this.db
-        .update(documentReference)
-        .set({ targetDocumentId: targetId })
-        .where(eq(documentReference.id, row.id));
-      healed += 1;
-    }
-    return healed;
   }
 
   /**

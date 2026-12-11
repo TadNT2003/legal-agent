@@ -11,8 +11,8 @@ import { ReferenceHealingController } from './reference-healing.controller';
  * node-level healing lands. DocumentRepository is re-provided here, like in
  * every other top-level module, backed by DbModule's shared pool.
  *
- * Exports DocumentLevelHealService so crawl/ can call it in place of
- * DocumentRepository.healDanglingReferences (plan milestone 3).
+ * Exports DocumentLevelHealService for crawl/'s end-of-batch heal (plan
+ * milestone 3, which replaced DocumentRepository.healDanglingReferences).
  */
 @Module({
   imports: [DbModule],

@@ -59,6 +59,9 @@ describe('CrawlService', () => {
   let mockTextExtractor: jest.Mocked<any>;
   let mockDownloadService: jest.Mocked<any>;
   let mockReferenceExtraction: jest.Mocked<any>;
+  let mockDocumentLevelHeal: jest.Mocked<any>;
+  // DocumentLevelHealService.heal's result, reduced to what CrawlService reads.
+  const healed = (healedReferences: number) => ({ healedReferences });
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -73,7 +76,6 @@ describe('CrawlService', () => {
     mockRepo = {
       upsertDocument: jest.fn(),
       updateDocument: jest.fn(),
-      healDanglingReferences: jest.fn(),
       searchLocalDocuments: jest.fn(),
       getDb: jest.fn(),
       withTx: jest.fn(),
@@ -101,6 +103,10 @@ describe('CrawlService', () => {
         .mockResolvedValue({ unitsProcessed: 0, referencesInserted: 0 }),
     };
 
+    mockDocumentLevelHeal = {
+      heal: jest.fn().mockResolvedValue(healed(0)),
+    };
+
     service = new CrawlService(
       mockSitemap,
       mockClient,
@@ -110,6 +116,7 @@ describe('CrawlService', () => {
       mockTextExtractor,
       mockDownloadService,
       mockReferenceExtraction,
+      mockDocumentLevelHeal,
     );
   });
 
@@ -272,7 +279,7 @@ describe('CrawlService', () => {
       const result = await service.syncDocument('https://vbpl.vn/doc/123');
 
       expect(result.healedReferences).toBe(0);
-      expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+      expect(mockDocumentLevelHeal.heal).not.toHaveBeenCalled();
     });
 
     it('rejects (Gate 3) and reports skippedReason when the tree has zero Điều nodes, logging one pipeline event', async () => {
@@ -567,7 +574,7 @@ describe('CrawlService', () => {
       );
 
       expect('message' in result).toBe(true);
-      expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+      expect(mockDocumentLevelHeal.heal).not.toHaveBeenCalled();
     });
 
     it('returns unchanged with healedReferences 0 when content_version matches', async () => {
@@ -591,7 +598,7 @@ describe('CrawlService', () => {
         changed: false,
         healedReferences: 0,
       });
-      expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+      expect(mockDocumentLevelHeal.heal).not.toHaveBeenCalled();
     });
 
     it('updates the document without healing references per call (see scraper-resilience-plan.md 5.1)', async () => {
@@ -616,7 +623,7 @@ describe('CrawlService', () => {
         healedReferences: 0,
         nodeSyncOutcome: 'synced',
       });
-      expect(mockRepo.healDanglingReferences).not.toHaveBeenCalled();
+      expect(mockDocumentLevelHeal.heal).not.toHaveBeenCalled();
       // §4b: same post-transaction Stage C wiring as syncDocument.
       expect(mockReferenceExtraction.extractAndPersist).toHaveBeenCalledWith(
         'doc-1',
@@ -681,7 +688,7 @@ describe('CrawlService', () => {
         documentId: 'doc-1',
         changed: true,
       });
-      mockRepo.healDanglingReferences.mockResolvedValue(2);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(2));
 
       const summary: SyncSummary = await service.syncDocumentsBatch([
         'https://vbpl.vn/doc/1',
@@ -705,7 +712,7 @@ describe('CrawlService', () => {
         documentId: 'doc-1',
         changed: true,
       });
-      mockRepo.healDanglingReferences.mockResolvedValue(0);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(0));
 
       const summary = await service.syncDocumentsBatch([
         'https://vbpl.vn/doc/1',
@@ -722,7 +729,7 @@ describe('CrawlService', () => {
       const raw: RawVbplPage = {} as RawVbplPage;
       mockClient.fetchDocument.mockResolvedValue(raw);
       mockParseVbplPage.mockReturnValue(makeParsedDoc('dia-phuong'));
-      mockRepo.healDanglingReferences.mockResolvedValue(0);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(0));
 
       const summary = await service.syncDocumentsBatch([
         'https://vbpl.vn/doc/1',
@@ -749,7 +756,7 @@ describe('CrawlService', () => {
         documentId: 'doc-1',
         changed: true,
       });
-      mockRepo.healDanglingReferences.mockResolvedValue(1);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(1));
 
       const summary = await service.syncAll();
 
@@ -774,7 +781,7 @@ describe('CrawlService', () => {
         documentId: 'doc-1',
         changed: true,
       });
-      mockRepo.healDanglingReferences.mockResolvedValue(0);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(0));
 
       const summary = await service.syncAll({ limit: 2 });
 
@@ -799,7 +806,7 @@ describe('CrawlService', () => {
         documentId: 'doc-1',
         changed: true,
       });
-      mockRepo.healDanglingReferences.mockResolvedValue(0);
+      mockDocumentLevelHeal.heal.mockResolvedValue(healed(0));
 
       const summary = await service.syncAll();
 

@@ -7,6 +7,7 @@ describe('DocumentSyncCascadeService', () => {
   let mockChinhPhuCrawl: jest.Mocked<any>;
   let mockDocumentRepo: jest.Mocked<any>;
   let mockPipelineLog: jest.Mocked<any>;
+  let mockDocumentLevelHeal: jest.Mocked<any>;
 
   beforeEach(() => {
     mockVbplCrawl = { syncDocumentByCitation: jest.fn() };
@@ -14,9 +15,11 @@ describe('DocumentSyncCascadeService', () => {
     mockChinhPhuCrawl = { syncDocumentByCitation: jest.fn() };
     mockDocumentRepo = {
       checkCitationGate: jest.fn().mockResolvedValue({ blocked: false }),
-      healDanglingReferences: jest.fn().mockResolvedValue(0),
     };
     mockPipelineLog = { log: jest.fn().mockResolvedValue(undefined) };
+    mockDocumentLevelHeal = {
+      heal: jest.fn().mockResolvedValue({ healedReferences: 0 }),
+    };
 
     service = new DocumentSyncCascadeService(
       mockVbplCrawl,
@@ -24,6 +27,7 @@ describe('DocumentSyncCascadeService', () => {
       mockChinhPhuCrawl,
       mockDocumentRepo,
       mockPipelineLog,
+      mockDocumentLevelHeal,
     );
   });
 
@@ -251,7 +255,7 @@ describe('DocumentSyncCascadeService', () => {
       mockChinhPhuCrawl.syncDocumentByCitation.mockResolvedValue({
         found: false,
       });
-      mockDocumentRepo.healDanglingReferences.mockResolvedValue(3);
+      mockDocumentLevelHeal.heal.mockResolvedValue({ healedReferences: 3 });
       const onProgress = jest.fn();
 
       const summary = await service.syncByCitationsBatch(

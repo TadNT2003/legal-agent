@@ -25,6 +25,7 @@ import {
 import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
 import { DocumentDownloadService } from '../text-extraction/document-download.service';
 import { ReferenceExtractionService } from '../reference-extraction/reference-extraction.service';
+import { DocumentLevelHealService } from '../reference-healing/document-level-heal.service';
 import type { SearchSyncDocumentsDto } from './dto/search-sync-documents.dto';
 
 export interface SyncDocumentResult {
@@ -122,7 +123,13 @@ export class CrawlService {
     private readonly textExtractor: DocumentTextExtractor,
     private readonly downloadService: DocumentDownloadService,
     private readonly referenceExtraction: ReferenceExtractionService,
+    private readonly documentLevelHeal: DocumentLevelHealService,
   ) {}
+
+  /** End-of-batch heal: Stage D1 (target_citation-based), returning the count. */
+  private async healDangling(): Promise<number> {
+    return (await this.documentLevelHeal.heal()).healedReferences;
+  }
 
   /**
    * Gate 2 (docs/proposal/scraping-pipeline-stage-a-design.md §3) — only
@@ -552,7 +559,7 @@ export class CrawlService {
       options?.onProgress?.(i + 1, urls.length);
     }
 
-    summary.healedReferences = await this.repo.healDanglingReferences();
+    summary.healedReferences = await this.healDangling();
     return summary;
   }
 
@@ -593,7 +600,7 @@ export class CrawlService {
       options?.onProgress?.(i + 1, urls.length);
     }
 
-    summary.healedReferences = await this.repo.healDanglingReferences();
+    summary.healedReferences = await this.healDangling();
     return summary;
   }
 
@@ -647,7 +654,7 @@ export class CrawlService {
       }
     }
 
-    summary.healedReferences = await this.repo.healDanglingReferences();
+    summary.healedReferences = await this.healDangling();
     return summary;
   }
 
@@ -758,7 +765,7 @@ export class CrawlService {
       }
 
       // Final heal pass across all dangling refs
-      healedReferences = await this.repo.healDanglingReferences();
+      healedReferences = await this.healDangling();
 
       // Append any remaining search items that weren't synced (exceeded maxResults)
       for (const item of searchResult.items.slice(maxResults)) {

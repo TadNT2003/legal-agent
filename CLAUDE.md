@@ -139,7 +139,7 @@ Drizzle schema (`schema/*.schema.ts`), `db.module.ts` (uses the `postgresConfig`
 - the citation-collision guard
 - `resolveOrCreateIssuingBody`
 - `insertLlmReference`
-- `healDanglingReferences`
+- `findDanglingByTargetCitation`/`resolveDanglingReferenceTarget`/`listDanglingReferences` (Stage D1)
 - read/search/delete methods used by `retrieve/`
 
 `document-node.repository.ts`'s `syncNodes()` deletes and reinserts a document's whole tree, skipped when content is unchanged and nodes already exist. It accepts a minimal `DocumentTextSource { fullText }`, so every source can feed it. Full text is also kept flat in `document.raw_source` (jsonb). `migrations/` and `drizzle.config.ts` (server root) point at `./src/persistence/...`.
@@ -155,7 +155,7 @@ Drizzle schema (`schema/*.schema.ts`), `db.module.ts` (uses the `postgresConfig`
   - `POST /sync/refs/extract-llm`: re-run Stage C for one document.
   - `POST /sync/nodes/rebuild`: re-parse stored `fullText` into a fresh tree, then re-run Stage C. Use it to apply a parser fix retroactively.
   - `GET /sync/refs/dangling`: list dangling refs.
-  - Known debt: the old document-level heal exists in **three** copies (`SyncService.healRefsForTarget`, `syncRefsBulkByCitation`'s inline loop, `DocumentRepository.healDanglingReferences`). All three re-derive the citation with a regex over `raw_citation_text` instead of using `target_citation`. `reference-healing/` replaces them; switching `crawl/`'s callers over is Stage D milestone 3.
+  - Known debt: `PATCH /sync/refs/*` still heal with their own two copies of the old algorithm (`SyncService.healRefsForTarget`, `syncRefsBulkByCitation`'s inline loop), which re-derive the citation with a regex over `raw_citation_text` instead of using `target_citation`. Prefer `reference-healing/`. `crawl/`'s end-of-batch heal already uses D1 (the old `DocumentRepository.healDanglingReferences` was deleted).
 - **`reference-healing/`** — Stage D. So far only D1:
   - `PATCH /reference-healing/document-level` (`{citation?}`) heals rows from `target_citation`. Because `target_document_id` is part of the reference dedup key, a row whose resolved form already exists is deleted as a duplicate (`outcome: 'merged'`) instead of updated.
   - `GET /reference-healing/dangling?taxonomy=document|title_only|node` is a paginated, read-only audit. The `node` bucket is only an upper bound on node-level dangling: references that never named a target node look identical in storage, because the locator isn't persisted.
@@ -209,7 +209,7 @@ The one exception is `drizzle.config.ts` (server root): a standalone `drizzle-ki
 
 Check `README.md` and `docs/schema/database-design.md` before building against these:
 
-- **Stage D2** node-level healing (and switching `crawl/` onto D1). D2 needs a delete-then-re-extract because of the insert-only dedup described above.
+- **Stage D2** node-level healing. D2 needs a delete-then-re-extract because of the insert-only dedup described above.
 - CDC (Debezium Server) → `document_sync_state` → reconciliation job.
 - ChromaDB and Neo4j projectors, and automatic (CDC-driven) OpenSearch projection.
 - RRF fusion and a production agent/orchestration layer beyond the `agent-bot` PoC.
@@ -264,6 +264,6 @@ Expect a typical Stage B pace of several minutes per OCR'd document. Expect a si
 
 Track what remains in `docs/monitoring/law-index-pending-<name>-resync.csv`, and delete that file once the pass completes.
 
-**5. After the pass, heal dangling references.** The batch endpoint runs `healDanglingReferences()` once when it finishes, but a pass driven by individual `POST /crawl/citation` calls gets no heal at all. Either way, run `PATCH /reference-healing/document-level` (no body) once at the end, checking `GET /reference-healing/dangling` before and after. Prefer it over the older `PATCH /sync/refs/all`, which guesses citations from raw text. Node-level dangling refs wait for Stage D2. Every source now gets references through Stage C, including vanban.chinhphu.vn documents once Stage B has OCR'd them. Only `metadata_only` documents produce none.
+**5. After the pass, heal dangling references.** The batch endpoint runs the D1 heal once when it finishes, but a pass driven by individual `POST /crawl/citation` calls gets no heal at all. Either way, run `PATCH /reference-healing/document-level` (no body) once at the end, checking `GET /reference-healing/dangling` before and after. Prefer it over the older `PATCH /sync/refs/all`, which guesses citations from raw text. Node-level dangling refs wait for Stage D2. Every source now gets references through Stage C, including vanban.chinhphu.vn documents once Stage B has OCR'd them. Only `metadata_only` documents produce none.
 
 **6. Log any new pipeline bug** in `docs/monitoring/law-index-flagged-documents.md` and its sibling CSV, following the existing per-section format (root cause, fix, regression test, example). Stage B issues go in `docs/monitoring/document-processor-flagged-documents.md`. These files are the project's only record of data-quality issues and are meant to be appended to.

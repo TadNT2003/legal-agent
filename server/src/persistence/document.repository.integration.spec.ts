@@ -410,42 +410,6 @@ describe('DocumentRepository (SQLite integration)', () => {
     });
   });
 
-  describe('healDanglingReferences', () => {
-    it('resolves dangling target reference', async () => {
-      sqlite.exec(
-        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
-      );
-      sqlite.exec(
-        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version, status, is_consolidated) VALUES ('doc-1', '01/2025/QH15', 'Doc 1', 'Luật', 'ib-1', '2025-01-01', 'v1', 'con_hieu_luc', 0)`,
-      );
-      sqlite.exec(
-        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version, status, is_consolidated) VALUES ('doc-2', '02/2025/QH15', 'Doc 2', 'Luật', 'ib-1', '2025-02-01', 'v2', 'con_hieu_luc', 0)`,
-      );
-      sqlite.exec(
-        `INSERT INTO document_reference (id, source_document_id, target_document_id, reference_type, raw_citation_text, extraction_method) VALUES ('ref-1', 'doc-1', NULL, 'cites', 'Nghị định số 02/2025/QH15 - Doc 2', 'deterministic')`,
-      );
-
-      const healed = await repo.healDanglingReferences();
-      expect(healed).toBe(1);
-
-      const ref = sqlite
-        .prepare(
-          'SELECT target_document_id FROM document_reference WHERE id = ?',
-        )
-        .get('ref-1');
-      expect(ref.target_document_id).toBe('doc-2');
-    });
-
-    it('skips references with no extractable citation', async () => {
-      sqlite.exec(
-        `INSERT INTO document_reference (id, source_document_id, target_document_id, reference_type, raw_citation_text, extraction_method) VALUES ('ref-2', 'doc-1', NULL, 'cites', 'Some text with no citation', 'deterministic')`,
-      );
-
-      const healed = await repo.healDanglingReferences();
-      expect(healed).toBe(0);
-    });
-  });
-
   describe('findReferences', () => {
     it('returns outgoing references', async () => {
       sqlite.exec(
