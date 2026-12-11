@@ -52,6 +52,10 @@ async function bootstrap() {
     )
     .addTag('sync', 'Heal dangling document_reference rows in Postgres')
     .addTag(
+      'reference-healing',
+      'Stage D: heal dangling document_reference rows from target_citation, and audit what is still dangling',
+    )
+    .addTag(
       'crawl',
       'Scrape vbpl.vn (Trung ương only) and index documents into Postgres',
     )

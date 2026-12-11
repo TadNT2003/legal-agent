@@ -30,7 +30,7 @@ Workflow B is organised as **stages** (vocabulary used throughout `docs/`; modul
 | **A — crawl** | Citation → 3-source cascade **vbpl.vn → congbao.chinhphu.vn → vanban.chinhphu.vn** → `document` + `document_node` tree | `server/src/crawl/`, `persistence/` | Built, evaluated |
 | **B — OCR** | Scanned PDF attachments → full text via VLM | `document-processor/`, `server/src/text-extraction/`, `job-queue/document-processor-handoff-*` | Built, evaluated |
 | **C — reference extraction** | LLM walks the node tree → `document_reference` rows. **Sole source of `document_reference` rows** — the old deterministic path (vbpl.vn "Lược đồ" `RELATION_LABEL_MAP`/`upsertRelations`/`extractTextReferences`, congbao's relation map) was deleted (commit `d08c186`) | `server/src/reference-extraction/` | Built, evaluated; runs automatically after a successful node sync |
-| **D — dangling-ref healing** | Re-link references whose target wasn't in the corpus at extraction time (document-level, node-level, or both) | Planned `server/src/reference-healing/` | **Plan only** — `docs/plan/stage-d-implementation-plan.md`, `docs/proposal/stage-d-dangling-ref-healing.md` |
+| **D — dangling-ref healing** | Re-link references whose target wasn't in the corpus at extraction time (document-level, node-level, or both) | `server/src/reference-healing/` | **D1 (document-level) built; D2 (node-level) not started** — `docs/plan/stage-d-implementation-plan.md` |
 
 Then, still downstream and mostly unbuilt: CDC + `document_sync_state` + reconciliation (not started) → OpenSearch/ChromaDB/Neo4j projectors (OpenSearch index-admin/backfill/search exists; ChromaDB/Neo4j not started) → production agent/orchestration layer (only the `agent-bot` PoC exists).
 
@@ -152,7 +152,10 @@ Drizzle schema (`schema/*.schema.ts`), `db.module.ts` (uses the `postgresConfig`
   - `POST /sync/refs/extract-llm`: re-run Stage C for one document.
   - `POST /sync/nodes/rebuild`: re-parse stored `fullText` into a fresh tree, then re-run Stage C. Use it to apply a parser fix retroactively.
   - `GET /sync/refs/dangling`: list dangling refs.
-  - Known debt that Stage D phase 1 plans to consolidate: the document-level heal algorithm exists in **three** copies (`SyncService.healRefsForTarget`, `syncRefsBulkByCitation`'s inline loop, `DocumentRepository.healDanglingReferences`). All three re-derive the citation with a regex over `raw_citation_text` instead of using `target_citation`.
+  - Known debt: the old document-level heal exists in **three** copies (`SyncService.healRefsForTarget`, `syncRefsBulkByCitation`'s inline loop, `DocumentRepository.healDanglingReferences`). All three re-derive the citation with a regex over `raw_citation_text` instead of using `target_citation`. `reference-healing/` replaces them; switching `crawl/`'s callers over is Stage D milestone 3.
+- **`reference-healing/`** — Stage D. So far only D1:
+  - `PATCH /reference-healing/document-level` (`{citation?}`) heals rows from `target_citation`. Because `target_document_id` is part of the reference dedup key, a row whose resolved form already exists is deleted as a duplicate (`outcome: 'merged'`) instead of updated.
+  - `GET /reference-healing/dangling?taxonomy=document|title_only|node` is a paginated, read-only audit. The `node` bucket is only an upper bound on node-level dangling: references that never named a target node look identical in storage, because the locator isn't persisted.
 - **`job-queue/`** — no controller; wired in only through its mutual `forwardRef()` with `CrawlModule`. `CrawlController` injects `JobQueueService`, and `JobWorkerService` (`job-worker.ts`) injects the crawl services to run jobs. A single BullMQ worker with concurrency 1, since the vbpl.vn browser lock would serialize jobs anyway. `'cascadeSyncBatch'` → `DocumentSyncCascadeService.syncByCitationsBatch` is the only job type any route can submit. The `'crawlAll'`/`'crawlBatch'`/`'crawlUpdateBatch'`/`'searchAndSync'` cases in `job-types.ts`/`job-worker.ts` are dead code left from removed endpoints. An already-`active` job **cannot** be cancelled through the API (only `waiting` jobs can); stopping one mid-run means stopping the server.
 - **`opensearch/`** — index/alias lifecycle (`IndexAdminService`) and backfill/reproject/search (`OpenSearchService`) for a legal-provisions index rolled up to Điều (`legal-provisions.mapping.ts`, `provision.projection.ts`). Routes: `PUT /opensearch/index`, `GET /opensearch/status`, `POST /opensearch/backfill`, `POST /opensearch/reproject`, `PATCH /opensearch/aliases`, `DELETE /opensearch/index/:version`, `POST /opensearch/search`. Projection is manual/on-demand only; nothing propagates Postgres writes automatically (there is no CDC). `docs/plan/opensearch-projector-plan.md`'s header still says "not started", which is out of date.
 
@@ -203,7 +206,7 @@ The one exception is `drizzle.config.ts` (server root): a standalone `drizzle-ki
 
 Check `README.md` and `docs/schema/database-design.md` before building against these:
 
-- **Stage D** dangling-ref healing (`reference-healing/` module). D1 is a cheap document-level heal via `target_citation`. D2 is node-level healing, which needs a delete-then-re-extract because of the insert-only dedup described above.
+- **Stage D2** node-level healing (and switching `crawl/` onto D1). D2 needs a delete-then-re-extract because of the insert-only dedup described above.
 - CDC (Debezium Server) → `document_sync_state` → reconciliation job.
 - ChromaDB and Neo4j projectors, and automatic (CDC-driven) OpenSearch projection.
 - RRF fusion and a production agent/orchestration layer beyond the `agent-bot` PoC.
@@ -258,6 +261,6 @@ Expect a typical Stage B pace of several minutes per OCR'd document. Expect a si
 
 Track what remains in `docs/monitoring/law-index-pending-<name>-resync.csv`, and delete that file once the pass completes.
 
-**5. After the pass, heal dangling references.** The batch endpoint runs `healDanglingReferences()` once when it finishes, but a pass driven by individual `POST /crawl/citation` calls gets no heal at all. Either way, run `PATCH /sync/refs/all` once at the end. Today's heal is document-level only, and node-level dangling refs wait for Stage D. Every source now gets references through Stage C, including vanban.chinhphu.vn documents once Stage B has OCR'd them. Only `metadata_only` documents produce none.
+**5. After the pass, heal dangling references.** The batch endpoint runs `healDanglingReferences()` once when it finishes, but a pass driven by individual `POST /crawl/citation` calls gets no heal at all. Either way, run `PATCH /reference-healing/document-level` (no body) once at the end, checking `GET /reference-healing/dangling` before and after. Prefer it over the older `PATCH /sync/refs/all`, which guesses citations from raw text. Node-level dangling refs wait for Stage D2. Every source now gets references through Stage C, including vanban.chinhphu.vn documents once Stage B has OCR'd them. Only `metadata_only` documents produce none.
 
 **6. Log any new pipeline bug** in `docs/monitoring/law-index-flagged-documents.md` and its sibling CSV, following the existing per-section format (root cause, fix, regression test, example). Stage B issues go in `docs/monitoring/document-processor-flagged-documents.md`. These files are the project's only record of data-quality issues and are meant to be appended to.

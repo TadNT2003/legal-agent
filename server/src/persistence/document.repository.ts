@@ -3,12 +3,16 @@ import { createHash } from 'crypto';
 import Fuse from 'fuse.js';
 import {
   and,
+  asc,
+  desc,
   eq,
   gte,
   ilike,
   inArray,
+  isNotNull,
   isNull,
   lte,
+  ne,
   or,
   sql,
   SQL,
@@ -29,6 +33,44 @@ import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, issuingBody, documentReference } from './schema';
 import { documentNode } from './schema/document-node.schema';
 import { sanitizeOrdinalForLtree } from './document-node.repository';
+
+/**
+ * Stage D audit buckets (docs/plan/stage-d-implementation-plan.md), defined
+ * by what the stored columns can actually distinguish:
+ * - `document`: target_document_id null, target_citation present — D1 can
+ *   heal these once the target is scraped.
+ * - `title_only`: target_document_id and target_citation both null — the
+ *   LLM only saw a name; only D2 (re-extraction) can resolve these.
+ * - `node`: target document resolved, target_node_id null. An UPPER BOUND
+ *   on node-level dangling: it also contains every reference that never
+ *   named a node at all (most has_basis/"Căn cứ" rows), because the
+ *   original target locator isn't stored, so the two can't be told apart.
+ */
+export type DanglingTaxonomy = 'document' | 'title_only' | 'node';
+
+export interface DanglingReferenceRow {
+  id: string;
+  sourceDocumentId: string | null;
+  sourceNodeId: string | null;
+  referenceType: (typeof documentReference.$inferSelect)['referenceType'];
+  changeType: (typeof documentReference.$inferSelect)['changeType'];
+  rawCitationText: string;
+  targetCitation: string;
+}
+
+export interface DanglingReferenceListItem {
+  id: string;
+  sourceDocumentId: string | null;
+  sourceCitation: string | null;
+  sourceNodeId: string | null;
+  targetDocumentId: string | null;
+  targetCitation: string | null;
+  referenceType: (typeof documentReference.$inferSelect)['referenceType'];
+  changeType: (typeof documentReference.$inferSelect)['changeType'];
+  rawCitationText: string;
+  confidence: number | null;
+  createdAt: Date;
+}
 
 /** Same threshold as utils/document-matcher.ts's own findByTitleFuzzy — kept
  * in sync deliberately, not re-derived, since both apply Fuse.js over a
@@ -565,17 +607,181 @@ export class DocumentRepository {
     return healed;
   }
 
+  /**
+   * Stage D, D1 (docs/plan/stage-d-implementation-plan.md): dangling rows
+   * that carry a target_citation — the only ones D1 can heal without the
+   * LLM. Backed by document_reference_target_citation_idx. `targetCitation`
+   * narrows the scan to one target (the single-citation heal).
+   */
+  async findDanglingByTargetCitation(
+    targetCitation?: string,
+  ): Promise<DanglingReferenceRow[]> {
+    const conditions = [
+      isNull(documentReference.targetDocumentId),
+      targetCitation
+        ? eq(documentReference.targetCitation, targetCitation)
+        : isNotNull(documentReference.targetCitation),
+    ];
+    return this.db
+      .select({
+        id: documentReference.id,
+        sourceDocumentId: documentReference.sourceDocumentId,
+        sourceNodeId: documentReference.sourceNodeId,
+        referenceType: documentReference.referenceType,
+        changeType: documentReference.changeType,
+        rawCitationText: documentReference.rawCitationText,
+        // Non-null by the WHERE above; the column type can't express that.
+        targetCitation: sql<string>`${documentReference.targetCitation}`,
+      })
+      .from(documentReference)
+      .where(and(...conditions));
+  }
+
+  /**
+   * Points one dangling row at its now-scraped target document. Updating
+   * target_document_id changes the row's dedup key (it is one of
+   * insertLlmReference's 6 fields), so an equivalent resolved row may
+   * already exist — e.g. Stage C was re-run on the source document
+   * (`POST /sync/refs/extract-llm`) after the target got scraped, inserting
+   * a resolved twin next to this stale dangling one. Updating anyway would
+   * leave two identical references; instead the dangling row is deleted as
+   * redundant ('merged'). Same select-then-write shape (no transaction) as
+   * insertLlmReference.
+   *
+   * target_node_id stays null: the node locator the LLM originally saw is
+   * not stored anywhere, so node-level resolution is D2's job.
+   */
+  async resolveDanglingReferenceTarget(
+    row: Pick<
+      DanglingReferenceRow,
+      | 'id'
+      | 'sourceDocumentId'
+      | 'sourceNodeId'
+      | 'referenceType'
+      | 'changeType'
+    >,
+    targetDocumentId: string,
+  ): Promise<'updated' | 'merged'> {
+    const twin = await this.db.query.documentReference.findFirst({
+      where: and(
+        this.buildLlmReferenceDedupWhere({
+          sourceDocumentId: row.sourceDocumentId,
+          sourceNodeId: row.sourceNodeId,
+          targetDocumentId,
+          targetNodeId: null,
+          referenceType: row.referenceType,
+          changeType: row.changeType,
+        }),
+        ne(documentReference.id, row.id),
+      ),
+      columns: { id: true },
+    });
+
+    if (twin) {
+      await this.db
+        .delete(documentReference)
+        .where(eq(documentReference.id, row.id));
+      return 'merged';
+    }
+
+    await this.db
+      .update(documentReference)
+      .set({ targetDocumentId })
+      .where(eq(documentReference.id, row.id));
+    return 'updated';
+  }
+
+  /**
+   * Read-only audit list for Stage D (GET /reference-healing/dangling),
+   * paginated. Buckets are defined by what the stored columns can actually
+   * tell apart — see DanglingTaxonomy.
+   */
+  async listDanglingReferences(filters: {
+    taxonomy: DanglingTaxonomy;
+    sourceDocumentId?: string;
+    referenceType?: (typeof documentReference.$inferSelect)['referenceType'];
+    limit: number;
+    offset: number;
+  }): Promise<{ total: number; items: DanglingReferenceListItem[] }> {
+    const conditions: SQL[] = [];
+    switch (filters.taxonomy) {
+      case 'document':
+        conditions.push(
+          isNull(documentReference.targetDocumentId),
+          isNotNull(documentReference.targetCitation),
+        );
+        break;
+      case 'title_only':
+        conditions.push(
+          isNull(documentReference.targetDocumentId),
+          isNull(documentReference.targetCitation),
+        );
+        break;
+      case 'node':
+        conditions.push(
+          isNotNull(documentReference.targetDocumentId),
+          isNull(documentReference.targetNodeId),
+        );
+        break;
+    }
+    if (filters.sourceDocumentId) {
+      conditions.push(
+        eq(documentReference.sourceDocumentId, filters.sourceDocumentId),
+      );
+    }
+    if (filters.referenceType) {
+      conditions.push(
+        eq(documentReference.referenceType, filters.referenceType),
+      );
+    }
+    const where = and(...conditions);
+
+    const [{ total }] = await this.db
+      .select({ total: sql<number>`cast(count(*) as int)` })
+      .from(documentReference)
+      .where(where);
+
+    const items = await this.db
+      .select({
+        id: documentReference.id,
+        sourceDocumentId: documentReference.sourceDocumentId,
+        sourceCitation: documentReference.sourceCitation,
+        sourceNodeId: documentReference.sourceNodeId,
+        targetDocumentId: documentReference.targetDocumentId,
+        targetCitation: documentReference.targetCitation,
+        referenceType: documentReference.referenceType,
+        changeType: documentReference.changeType,
+        rawCitationText: documentReference.rawCitationText,
+        confidence: documentReference.confidence,
+        createdAt: documentReference.createdAt,
+      })
+      .from(documentReference)
+      .where(where)
+      .orderBy(desc(documentReference.createdAt), asc(documentReference.id))
+      .limit(filters.limit)
+      .offset(filters.offset);
+
+    return { total: Number(total), items };
+  }
+
+  /**
+   * The dedup key shared by Stage C's insertLlmReference and Stage D's
+   * resolveDanglingReferenceTarget — keep it the only definition, so a
+   * change to what counts as "the same reference" applies to both. Source
+   * ids are null-safe only for the D1 caller (legacy rows); Stage C always
+   * passes non-null values, for which nullSafeEq is identical to eq.
+   */
   private buildLlmReferenceDedupWhere(params: {
-    sourceDocumentId: string;
-    sourceNodeId: string;
+    sourceDocumentId: string | null;
+    sourceNodeId: string | null;
     targetDocumentId: string | null;
     targetNodeId: string | null;
     referenceType: (typeof documentReference.$inferInsert)['referenceType'];
     changeType: (typeof documentReference.$inferInsert)['changeType'];
   }) {
     return and(
-      eq(documentReference.sourceDocumentId, params.sourceDocumentId),
-      eq(documentReference.sourceNodeId, params.sourceNodeId),
+      nullSafeEq(documentReference.sourceDocumentId, params.sourceDocumentId),
+      nullSafeEq(documentReference.sourceNodeId, params.sourceNodeId),
       nullSafeEq(documentReference.targetDocumentId, params.targetDocumentId),
       nullSafeEq(documentReference.targetNodeId, params.targetNodeId),
       eq(documentReference.referenceType, params.referenceType),

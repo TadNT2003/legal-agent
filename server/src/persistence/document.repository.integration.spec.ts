@@ -408,7 +408,6 @@ describe('DocumentRepository (SQLite integration)', () => {
         .get('doc-null');
       expect(row.status).toBeNull();
     });
-
   });
 
   describe('healDanglingReferences', () => {
@@ -912,6 +911,261 @@ describe('DocumentRepository (SQLite integration)', () => {
       // target_citation stays populated even though target_document_id is
       // null — the dangling-heal data Stage D reads (reference-extraction-plan.vi.md §3).
       expect(rows[0].target_citation).toBe('02/2025/QH15');
+    });
+  });
+
+  // Stage D, D1 (docs/plan/stage-d-implementation-plan.md).
+  describe('Stage D dangling-reference methods', () => {
+    // The file-level `sqlite` handle's type doesn't resolve for the linter;
+    // a narrow local view keeps this block free of no-unsafe-* noise.
+    interface RefRow {
+      id: string;
+      target_document_id: string | null;
+      target_node_id: string | null;
+      target_citation: string | null;
+    }
+    const raw = (): {
+      prepare(sql: string): {
+        run(...params: unknown[]): unknown;
+        all(): unknown[];
+      };
+    } => sqlite as never;
+
+    function insertRef(r: {
+      id: string;
+      sourceDocumentId?: string | null;
+      sourceNodeId?: string | null;
+      targetDocumentId?: string | null;
+      targetNodeId?: string | null;
+      referenceType?: string;
+      changeType?: string | null;
+      targetCitation?: string | null;
+      createdAt?: string;
+    }) {
+      raw()
+        .prepare(
+          `INSERT INTO document_reference
+             (id, source_document_id, source_node_id, target_document_id, target_node_id,
+              reference_type, change_type, raw_citation_text, source_citation, target_citation,
+              extraction_method, confidence, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'llm', 0.9, ?)`,
+        )
+        .run(
+          r.id,
+          r.sourceDocumentId === undefined ? 'doc-1' : r.sourceDocumentId,
+          r.sourceNodeId === undefined ? 'node-1' : r.sourceNodeId,
+          r.targetDocumentId ?? null,
+          r.targetNodeId ?? null,
+          r.referenceType ?? 'has_basis',
+          r.changeType ?? null,
+          `raw ${r.id}`,
+          '01/2025/QH15',
+          r.targetCitation === undefined ? '02/2025/QH15' : r.targetCitation,
+          r.createdAt ?? '2026-01-01T00:00:00.000Z',
+        );
+    }
+
+    function refRows(): RefRow[] {
+      return raw()
+        .prepare('SELECT * FROM document_reference ORDER BY id')
+        .all() as RefRow[];
+    }
+
+    describe('findDanglingByTargetCitation', () => {
+      it('returns only rows with a null target document and a non-null target_citation', async () => {
+        insertRef({ id: 'dangling-cited' });
+        insertRef({ id: 'dangling-title-only', targetCitation: null });
+        insertRef({ id: 'resolved', targetDocumentId: 'doc-2' });
+
+        const rows = await repo.findDanglingByTargetCitation();
+
+        expect(rows.map((r) => r.id)).toEqual(['dangling-cited']);
+        expect(rows[0]).toMatchObject({
+          sourceDocumentId: 'doc-1',
+          sourceNodeId: 'node-1',
+          referenceType: 'has_basis',
+          targetCitation: '02/2025/QH15',
+        });
+      });
+
+      it('narrows to one exact target_citation when given', async () => {
+        insertRef({ id: 'a', targetCitation: '02/2025/QH15' });
+        insertRef({ id: 'b', targetCitation: '03/2025/QH15' });
+
+        const rows = await repo.findDanglingByTargetCitation('03/2025/QH15');
+
+        expect(rows.map((r) => r.id)).toEqual(['b']);
+      });
+    });
+
+    describe('resolveDanglingReferenceTarget', () => {
+      const danglingRow = {
+        id: 'dangling',
+        sourceDocumentId: 'doc-1',
+        sourceNodeId: 'node-1',
+        referenceType: 'has_basis' as const,
+        changeType: null,
+      };
+
+      it("fills target_document_id in place and leaves target_node_id null ('updated')", async () => {
+        insertRef({ id: 'dangling' });
+
+        const outcome = await repo.resolveDanglingReferenceTarget(
+          danglingRow,
+          'doc-2',
+        );
+
+        expect(outcome).toBe('updated');
+        expect(refRows()).toEqual([
+          expect.objectContaining({
+            id: 'dangling',
+            target_document_id: 'doc-2',
+            target_node_id: null,
+            target_citation: '02/2025/QH15',
+          }),
+        ]);
+      });
+
+      it("deletes the dangling row instead when an equivalent resolved row already exists ('merged')", async () => {
+        insertRef({ id: 'dangling' });
+        insertRef({ id: 'resolved-twin', targetDocumentId: 'doc-2' });
+
+        const outcome = await repo.resolveDanglingReferenceTarget(
+          danglingRow,
+          'doc-2',
+        );
+
+        expect(outcome).toBe('merged');
+        expect(refRows().map((r) => r.id)).toEqual(['resolved-twin']);
+      });
+
+      it('does not treat a resolved row that differs in the dedup key as a twin', async () => {
+        insertRef({ id: 'dangling' });
+        // Same target document, but a different source node and a
+        // node-level target: different references, not duplicates.
+        insertRef({
+          id: 'other-node',
+          sourceNodeId: 'node-2',
+          targetDocumentId: 'doc-2',
+        });
+        insertRef({
+          id: 'node-level',
+          targetDocumentId: 'doc-2',
+          targetNodeId: 'node-dieu-5',
+        });
+
+        const outcome = await repo.resolveDanglingReferenceTarget(
+          danglingRow,
+          'doc-2',
+        );
+
+        expect(outcome).toBe('updated');
+        expect(refRows()).toHaveLength(3);
+      });
+
+      it('handles a legacy row with a null source_node_id', async () => {
+        insertRef({ id: 'legacy', sourceNodeId: null });
+        insertRef({
+          id: 'legacy-twin',
+          sourceNodeId: null,
+          targetDocumentId: 'doc-2',
+        });
+
+        const outcome = await repo.resolveDanglingReferenceTarget(
+          { ...danglingRow, id: 'legacy', sourceNodeId: null },
+          'doc-2',
+        );
+
+        expect(outcome).toBe('merged');
+        expect(refRows().map((r) => r.id)).toEqual(['legacy-twin']);
+      });
+    });
+
+    describe('listDanglingReferences', () => {
+      beforeEach(() => {
+        insertRef({ id: 'doc-bucket-1', createdAt: '2026-01-01T00:00:00Z' });
+        insertRef({
+          id: 'doc-bucket-2',
+          referenceType: 'amends',
+          changeType: 'replace',
+          createdAt: '2026-01-03T00:00:00Z',
+        });
+        insertRef({
+          id: 'doc-bucket-3',
+          sourceDocumentId: 'doc-9',
+          createdAt: '2026-01-02T00:00:00Z',
+        });
+        insertRef({ id: 'title-only', targetCitation: null });
+        insertRef({ id: 'node-bucket', targetDocumentId: 'doc-2' });
+        insertRef({
+          id: 'fully-resolved',
+          targetDocumentId: 'doc-2',
+          targetNodeId: 'node-x',
+        });
+      });
+
+      const page = { limit: 100, offset: 0 };
+
+      it('splits rows into the three buckets and never lists fully resolved rows', async () => {
+        const docBucket = await repo.listDanglingReferences({
+          taxonomy: 'document',
+          ...page,
+        });
+        const titleOnly = await repo.listDanglingReferences({
+          taxonomy: 'title_only',
+          ...page,
+        });
+        const nodeBucket = await repo.listDanglingReferences({
+          taxonomy: 'node',
+          ...page,
+        });
+
+        expect(docBucket.total).toBe(3);
+        expect(titleOnly.items.map((i) => i.id)).toEqual(['title-only']);
+        expect(nodeBucket.items.map((i) => i.id)).toEqual(['node-bucket']);
+      });
+
+      it('orders newest first and paginates, with total counting the whole bucket', async () => {
+        const first = await repo.listDanglingReferences({
+          taxonomy: 'document',
+          limit: 2,
+          offset: 0,
+        });
+        const second = await repo.listDanglingReferences({
+          taxonomy: 'document',
+          limit: 2,
+          offset: 2,
+        });
+
+        expect(first.total).toBe(3);
+        expect(first.items.map((i) => i.id)).toEqual([
+          'doc-bucket-2',
+          'doc-bucket-3',
+        ]);
+        expect(second.items.map((i) => i.id)).toEqual(['doc-bucket-1']);
+      });
+
+      it('filters by source document and reference type', async () => {
+        const bySource = await repo.listDanglingReferences({
+          taxonomy: 'document',
+          sourceDocumentId: 'doc-9',
+          ...page,
+        });
+        const byType = await repo.listDanglingReferences({
+          taxonomy: 'document',
+          referenceType: 'amends',
+          ...page,
+        });
+
+        expect(bySource.items.map((i) => i.id)).toEqual(['doc-bucket-3']);
+        expect(byType.total).toBe(1);
+        expect(byType.items[0]).toMatchObject({
+          id: 'doc-bucket-2',
+          changeType: 'replace',
+          targetCitation: '02/2025/QH15',
+          sourceCitation: '01/2025/QH15',
+        });
+      });
     });
   });
 });
