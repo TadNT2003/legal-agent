@@ -19,6 +19,17 @@ export interface ExtractAndPersistResult {
   referencesInserted: number;
 }
 
+/** The candidate fields target resolution actually reads — nothing else. */
+export type CandidateTargetFields = Pick<
+  ExtractedReferenceCandidate,
+  'targetCitation' | 'targetTitle' | 'targetNodeLocator'
+>;
+
+export interface ResolvedCandidateTarget {
+  targetDocumentId: string | null;
+  targetNodeId: string | null;
+}
+
 /**
  * Stage C's orchestrator (docs/plan/reference-extraction-plan.vi.md §1) —
  * ties together the pieces built in Giai đoạn 2 (node-walker, LLM port) and
@@ -123,7 +134,33 @@ export class ReferenceExtractionService {
    * known, and only when the candidate actually named a target node — a
    * document-level-only reference (targetNodeLocator: null) leaves
    * targetNodeId null without ever touching the ltree query.
+   *
+   * Public so Stage D's node-level heal
+   * (docs/plan/stage-d-implementation-plan.md, D2) resolves a freshly
+   * re-extracted candidate with exactly the same rules as the original
+   * extraction, instead of keeping a second copy of this ordering in sync.
+   * Read-only: never writes.
    */
+  async resolveCandidateTarget(
+    candidate: CandidateTargetFields,
+  ): Promise<ResolvedCandidateTarget> {
+    const targetDocumentId = candidate.targetCitation
+      ? await this.docRepo.findDocumentIdByCitation(candidate.targetCitation)
+      : candidate.targetTitle
+        ? await this.docRepo.findDocumentIdByTitle(candidate.targetTitle)
+        : null;
+
+    const targetNodeId =
+      targetDocumentId && candidate.targetNodeLocator
+        ? await this.docRepo.findNodeIdByLocator(
+            targetDocumentId,
+            candidate.targetNodeLocator,
+          )
+        : null;
+
+    return { targetDocumentId, targetNodeId };
+  }
+
   private async persistCandidate(
     sourceDocumentId: string,
     ownCitationId: string,
@@ -144,20 +181,8 @@ export class ReferenceExtractionService {
     }
 
     const sourceNodeId = unit.resolveSourceNodeId(candidate.sourceLocator);
-
-    const targetDocumentId = candidate.targetCitation
-      ? await this.docRepo.findDocumentIdByCitation(candidate.targetCitation)
-      : candidate.targetTitle
-        ? await this.docRepo.findDocumentIdByTitle(candidate.targetTitle)
-        : null;
-
-    const targetNodeId =
-      targetDocumentId && candidate.targetNodeLocator
-        ? await this.docRepo.findNodeIdByLocator(
-            targetDocumentId,
-            candidate.targetNodeLocator,
-          )
-        : null;
+    const { targetDocumentId, targetNodeId } =
+      await this.resolveCandidateTarget(candidate);
 
     return this.docRepo.insertLlmReference({
       sourceDocumentId,

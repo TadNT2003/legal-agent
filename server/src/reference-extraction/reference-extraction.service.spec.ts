@@ -368,3 +368,90 @@ describe('ReferenceExtractionService.extractAndPersist', () => {
     warnSpy.mockRestore();
   });
 });
+
+// Called directly by Stage D's node-level heal
+// (docs/plan/stage-d-implementation-plan.md, D2), outside extractAndPersist —
+// so its contract is pinned here on its own, not only indirectly through
+// insertLlmReference's arguments above.
+describe('ReferenceExtractionService.resolveCandidateTarget', () => {
+  const LOCATOR = { dieu: '10', khoan: '2', diem: null };
+
+  it('resolves document then node by citation, and never writes', async () => {
+    const mocks = buildMocks();
+    mocks.docRepo.findDocumentIdByCitation.mockResolvedValue('target-doc');
+    mocks.docRepo.findNodeIdByLocator.mockResolvedValue('target-node');
+    const service = buildService(mocks);
+
+    const result = await service.resolveCandidateTarget({
+      targetCitation: '45/2019/QH14',
+      targetTitle: 'Bộ luật Lao động',
+      targetNodeLocator: LOCATOR,
+    });
+
+    expect(result).toEqual({
+      targetDocumentId: 'target-doc',
+      targetNodeId: 'target-node',
+    });
+    expect(mocks.docRepo.findDocumentIdByCitation).toHaveBeenCalledWith(
+      '45/2019/QH14',
+    );
+    expect(mocks.docRepo.findDocumentIdByTitle).not.toHaveBeenCalled();
+    expect(mocks.docRepo.findNodeIdByLocator).toHaveBeenCalledWith(
+      'target-doc',
+      LOCATOR,
+    );
+    expect(mocks.docRepo.insertLlmReference).not.toHaveBeenCalled();
+  });
+
+  it('falls back to title only when targetCitation is null', async () => {
+    const mocks = buildMocks();
+    mocks.docRepo.findDocumentIdByTitle.mockResolvedValue('title-doc');
+    const service = buildService(mocks);
+
+    const result = await service.resolveCandidateTarget({
+      targetCitation: null,
+      targetTitle: 'Bộ luật Lao động',
+      targetNodeLocator: null,
+    });
+
+    expect(result).toEqual({
+      targetDocumentId: 'title-doc',
+      targetNodeId: null,
+    });
+    expect(mocks.docRepo.findDocumentIdByCitation).not.toHaveBeenCalled();
+    expect(mocks.docRepo.findNodeIdByLocator).not.toHaveBeenCalled();
+  });
+
+  it('returns both null without a node lookup when the target document is not in the corpus', async () => {
+    const mocks = buildMocks();
+    mocks.docRepo.findDocumentIdByCitation.mockResolvedValue(null);
+    const service = buildService(mocks);
+
+    const result = await service.resolveCandidateTarget({
+      targetCitation: '99/1999/QH10',
+      targetTitle: null,
+      targetNodeLocator: LOCATOR,
+    });
+
+    expect(result).toEqual({ targetDocumentId: null, targetNodeId: null });
+    expect(mocks.docRepo.findNodeIdByLocator).not.toHaveBeenCalled();
+  });
+
+  it('returns targetDocumentId with a null targetNodeId when the locator names a node that does not exist (node-level dangling)', async () => {
+    const mocks = buildMocks();
+    mocks.docRepo.findDocumentIdByCitation.mockResolvedValue('target-doc');
+    mocks.docRepo.findNodeIdByLocator.mockResolvedValue(null);
+    const service = buildService(mocks);
+
+    const result = await service.resolveCandidateTarget({
+      targetCitation: '45/2019/QH14',
+      targetTitle: null,
+      targetNodeLocator: LOCATOR,
+    });
+
+    expect(result).toEqual({
+      targetDocumentId: 'target-doc',
+      targetNodeId: null,
+    });
+  });
+});
