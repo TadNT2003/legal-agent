@@ -109,6 +109,42 @@ function nonBlankStringOrNull(value: unknown): string | null {
 }
 
 /**
+ * One Điều/Khoản/Điểm ordinal of a locator, as the string the node tree is
+ * keyed on. The model sometimes writes a numeric ordinal as a JSON number
+ * ({"khoan": 2}), which reached DocumentNodeRepository's ordinal sanitizer
+ * unchecked and failed the insert with "ordinal.replace is not a function"
+ * (§29) — coerced here instead; anything else that isn't a non-blank string
+ * becomes null.
+ */
+function locatorOrdinalOrNull(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return String(value);
+  }
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+function toSourceLocator(value: unknown): SourceLocator | null {
+  if (!isPlainObject(value)) return null;
+  const khoan = locatorOrdinalOrNull(value.khoan);
+  if (khoan === null) return null;
+  return { khoan, diem: locatorOrdinalOrNull(value.diem) };
+}
+
+function toTargetNodeLocator(value: unknown): TargetNodeLocator | null {
+  if (!isPlainObject(value)) return null;
+  const locator = {
+    dieu: locatorOrdinalOrNull(value.dieu),
+    khoan: locatorOrdinalOrNull(value.khoan),
+    diem: locatorOrdinalOrNull(value.diem),
+  };
+  return locator.dieu === null &&
+    locator.khoan === null &&
+    locator.diem === null
+    ? null
+    : locator;
+}
+
+/**
  * Checks one raw array item against what persistence needs. Returns the
  * normalized candidate, or the reason it can't be written: a missing or
  * unknown referenceType, a blank rawText (both NOT NULL columns) or an
@@ -141,14 +177,10 @@ function validateCandidate(
 
   return {
     rawText,
-    sourceLocator: isPlainObject(value.sourceLocator)
-      ? (value.sourceLocator as unknown as SourceLocator)
-      : null,
+    sourceLocator: toSourceLocator(value.sourceLocator),
     targetCitation: nonBlankStringOrNull(value.targetCitation),
     targetTitle: nonBlankStringOrNull(value.targetTitle),
-    targetNodeLocator: isPlainObject(value.targetNodeLocator)
-      ? (value.targetNodeLocator as unknown as TargetNodeLocator)
-      : null,
+    targetNodeLocator: toTargetNodeLocator(value.targetNodeLocator),
     referenceType: referenceType as ExtractedReferenceType,
     changeType: changeType as ExtractedChangeType | null,
     confidence:

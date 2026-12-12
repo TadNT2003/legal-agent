@@ -163,6 +163,30 @@ describe('parseLlmResponse — per-candidate validation', () => {
       },
     ]);
   });
+
+  it('coerces numeric locator ordinals to strings so the node-path sanitizer never sees a number', () => {
+    const [parsed] = parseOne({
+      ...candidate(),
+      sourceLocator: { khoan: 2, diem: 'a' },
+      targetNodeLocator: { dieu: 5, khoan: '3', diem: null },
+    }).candidates;
+    expect(parsed.sourceLocator).toEqual({ khoan: '2', diem: 'a' });
+    expect(parsed.targetNodeLocator).toEqual({
+      dieu: '5',
+      khoan: '3',
+      diem: null,
+    });
+  });
+
+  it('drops locators that carry no usable ordinal', () => {
+    const [parsed] = parseOne({
+      ...candidate(),
+      sourceLocator: { khoan: null, diem: 'b' },
+      targetNodeLocator: { dieu: '', khoan: 1.5, diem: {} },
+    }).candidates;
+    expect(parsed.sourceLocator).toBeNull();
+    expect(parsed.targetNodeLocator).toBeNull();
+  });
 });
 
 describe('dedupeCandidates', () => {

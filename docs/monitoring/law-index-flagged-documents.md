@@ -414,6 +414,8 @@ SELECT id, citation_id FROM document WHERE index_scope = 'full' ORDER BY citatio
 
 Regression tests: `reference-extraction.parser.spec.ts` (salvage cases and per-candidate validation) and `bifrost-reference-extractor.service.spec.ts` → "drops a malformed candidate without retrying".
 
+**Follow-up 2026-12-12 — numeric locator ordinals.** On the 10-citation congbao re-run with the local `qwen4-35b-a3b-compact` model, 3 candidates failed at INSERT with `ordinal.replace is not a function`. The model wrote `{"khoan": 2}` instead of `{"khoan": "2"}`, and the parser cast `sourceLocator`/`targetNodeLocator` through unchecked, so the number reached `sanitizeOrdinalForLtree`. Each locator ordinal is now coerced: a non-negative integer becomes its string, a non-blank string is trimmed, anything else is `null`. A `sourceLocator` without a `khoan`, or a `targetNodeLocator` with no ordinal at all, becomes `null`. Regression tests: `reference-extraction.parser.spec.ts` → "coerces numeric locator ordinals…", "drops locators that carry no usable ordinal".
+
 ### 30. congbao.chinhphu.vn discovery resolves nothing: listing parser broken by a site redesign, and a too-narrow search window
 
 |                         |                                                                                                                                                                                       |
@@ -457,6 +459,34 @@ The 8 still unresolved look genuinely absent from congbao:
 **Still to do:** re-run the 200-citation sample to measure congbao's contribution end to end.
 
 **Also note when probing by hand from Git Bash:** pass citations through a file, not argv. "NĐ" in argv is mangled (see CLAUDE.md) and makes every NĐ-CP citation look not-found, which nearly masked defect 2 during diagnosis.
+
+### 31. Hard-wrapped PDF text turns inline "Điều N …" cross-references into headings and truncates the node tree
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-12 (code); affected test-stack documents rebuilt with `POST /sync/nodes/rebuild`                                                                                 |
+| **Found**         | 2026-12-12, the 10-citation congbao re-run after §30's fix: 70/2015/NĐ-CP came back with 3 `dieu` nodes for a 28-Điều text                                                             |
+| **Docs affected** | Test stack: 5 congbao PDF documents (70/2015/NĐ-CP, 172/2025/NĐ-CP, 19/2011/NĐ-CP, 46/2012/NĐ-CP, 01/2022/UBTVQH15) and 1 OCR'd vanban document (10/2018/NĐ-CP)                   |
+| **DB impact**     | Wrong `document_node` trees: every Điều after the first false heading was folded into a generic `phu_luc` node, so Stage C units and node-level reference targets were missing |
+
+**Symptom:** far fewer `dieu` nodes than the text has "Điều N." headings, plus a trailing `phu_luc` node holding the rest of the document:
+
+| Document | Điều in text | `dieu` nodes before | after |
+| - | - | - | - |
+| 70/2015/NĐ-CP | 28 | 3 | 28 |
+| 172/2025/NĐ-CP | 30 | 16 | 30 |
+| 19/2011/NĐ-CP | 52 | 29 | 52 |
+| 01/2022/UBTVQH15 | 48 | 33 | 48 |
+| 46/2012/NĐ-CP | 4 | 2 | 4 |
+| 10/2018/NĐ-CP | 96 | 79 | 96 |
+
+**Root cause:** congbao's PDF text keeps the printed page's hard line breaks. An inline cross-reference that wraps therefore starts a line: `…quy định tại khoản 3` / `Điều 3 Nghị định này hoặc…`. `DIEU_KHOAN_PATTERN`'s separator is optional (older amendment laws write `Điều 1 <heading>`, see the comment on the pattern), so the second line matched as a Điều heading. Its ordinal was already seen, so `wouldRestartDocumentWide` treated it as a document restart and opened a generic annex that swallowed every following Điều. The same wrap on `…nêu tại mục 13, 14 và 19 của` / `Phụ lục 3 Nghị định này…` opened spurious annexes through `PHU_LUC_PATTERN`. Variants seen: `Điều 29, …` and `Điều 13; …` right after the number. OCR'd text rarely wraps this way, which is why it surfaced only once congbao started resolving documents (10/2018/NĐ-CP is the one OCR case in the corpus).
+
+**Fix:** `document-node.parser.ts` → `joinWrappedReferences`, run on the line list before parsing. A line starting `Điều`/`Chương`/`Mục`/`Phụ lục` + ordinal that has **no** `.`/`:` separator (followed by text, `,` or `;`) is joined onto the previous line when that line ends mid-phrase on `tại`, `theo`, `của`, `các`, or a `khoản/điểm <ordinal list>` locator. A real heading keeps its separator, or follows a finished sentence/heading line, so it is left alone. Parsing all 94 `full` documents on the test stack with the old and new parser changed exactly these 6 trees, all to the correct Điều count.
+
+Regression tests: `document-node.parser.spec.ts` → "hard-wrapped PDF cross-references (§31)": the 70/2015 shape end to end, five rejoin cases from real documents, and four must-not-join cases.
+
+**Not fixed by this:** 211/2025/QH15's congbao PDF text has its own lines out of order (`Điều 1` / content / `Điều 2` / list / `Điều 2. Tổ chức…`), so it still parses to 2 Điều plus an annex. That is a text-extraction problem specific to that PDF's layout, not a parser one.
 
 ---
 

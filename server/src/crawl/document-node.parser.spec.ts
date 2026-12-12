@@ -1,7 +1,9 @@
 import {
   countDieuNodes,
   detectDuplicateOrdinals,
+  joinWrappedReferences,
   parseDocumentBody,
+  ParsedDocumentNode,
   romanToArabic,
 } from './document-node.parser';
 
@@ -1351,6 +1353,61 @@ describe('parseDocumentBody', () => {
         'Đoạn văn trước bảng.\n</table>',
       );
     });
+  });
+});
+
+describe('joinWrappedReferences / parseDocumentBody — hard-wrapped PDF cross-references (§31)', () => {
+  const dieuOrdinals = (roots: ParsedDocumentNode[]): string[] => {
+    const out: string[] = [];
+    const walk = (n: ParsedDocumentNode) => {
+      if (n.nodeType === 'dieu') out.push(n.ordinal);
+      n.children.forEach(walk);
+    };
+    roots.forEach(walk);
+    return out;
+  };
+
+  it('keeps a wrapped "Điều N <text>" cross-reference inside its sentence instead of restarting the tree (70/2015/NĐ-CP)', () => {
+    const fullText = [
+      'Điều 2. Đối tượng tham gia bảo hiểm y tế',
+      'Nội dung.',
+      'Điều 3. Lộ trình thực hiện bảo hiểm y tế',
+      '1. Đối tượng quy định tại Điểm c',
+      'Điều 2 Nghị định này.',
+      'Điều 4. Mức đóng bảo hiểm y tế',
+      'Nội dung.',
+    ].join('\n');
+
+    const roots = parseDocumentBody(fullText);
+
+    expect(dieuOrdinals(roots)).toEqual(['2', '3', '4']);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(false);
+    expect(roots[1].children[0].textContent).toContain(
+      'quy định tại Điểm c Điều 2 Nghị định này.',
+    );
+  });
+
+  it.each([
+    ['khoản 3', 'Điều 3 Nghị định này hoặc đã tổ chức kiểm điểm'],
+    ['các Khoản 1, 2, 3 và 4', 'Điều 13 Nghị định này.'],
+    ['quy định tại', 'Điều 29, công nhận việc nuôi con nuôi'],
+    ['quy định tại các khoản 1, 2, 3 và 4', 'Điều 13; đối với thiết kế'],
+    ['nêu tại mục 13, 14 và 19 của', 'Phụ lục 3 Nghị định này phải có văn bản'],
+  ])('rejoins "%s" ‖ "%s"', (tail, wrapped) => {
+    expect(joinWrappedReferences([`Nội dung ${tail}`, wrapped])).toEqual([
+      `Nội dung ${tail} ${wrapped}`,
+    ]);
+  });
+
+  it.each([
+    // A real heading keeps its separator, even after a dangling line.
+    ['quy định tại', 'Điều 4. Mức đóng bảo hiểm y tế'],
+    // Separator-less headings stay headings after a finished sentence.
+    ['Nghị định này có hiệu lực thi hành.', 'Điều 1 Sửa đổi, bổ sung Luật'],
+    ['QUYẾT NGHỊ:', 'Điều 1'],
+    ['Chương I', 'Điều 1 Phạm vi điều chỉnh'],
+  ])('leaves "%s" ‖ "%s" as two lines', (previous, line) => {
+    expect(joinWrappedReferences([previous, line])).toEqual([previous, line]);
   });
 });
 

@@ -107,6 +107,43 @@ export function romanToArabic(raw: string): string {
 // disambiguate it from a real heading. Accepted for now — same best-effort/
 // recalibrate-against-real-data posture as the rest of this parser.
 const DIEU_KHOAN_PATTERN = /^Điều\s+(\d+)([a-zđ]?)\s*[.:]?\s*(.*)$/iu;
+
+// §31 (docs/monitoring/law-index-flagged-documents.md): text extracted from a
+// PDF (congbao.chinhphu.vn) keeps the printed page's hard line breaks, so an
+// inline cross-reference that wraps lands at the start of a line — "…quy định
+// tại khoản 3" / "Điều 3 Nghị định này hoặc…" — and DIEU_KHOAN_PATTERN's
+// optional separator (above) reads it as a heading. An already-seen ordinal
+// then trips wouldRestartDocumentWide and swallows every later Điều into a
+// generic annex (70/2015/NĐ-CP: 28 Điều → 3). A wrapped reference is
+// recognisable from the previous line, which stops mid-phrase on a word that
+// can only be followed by its target ("tại", "theo", "của", "các", or a
+// "khoản/điểm <ordinal list>" locator). A real heading never follows such a
+// line, and keeps its own separator ("Điều 3."), so only separator-less
+// "Điều N <text>" / "Điều N," / "Điều N;" lines are rejoined. The same wrap
+// hits "Phụ lục 3 Nghị định này…", which PHU_LUC_PATTERN would open as a
+// spurious annex (46/2012/NĐ-CP), and in principle "Chương II"/"Mục 2".
+const WRAPPED_REFERENCE_LINE =
+  /^(?:Điều|Chương|Mục|Phụ\s+lục)\s+[0-9IVXLCDM]+[a-zđ]?(?:\s+[^\s.:]|\s*[,;])/iu;
+const DANGLING_REFERENCE_TAIL =
+  /(?:^|\s)(?:tại|theo|của|các|(?:khoản|điểm)\s+[0-9a-zđ]+(?:\s*(?:,|và|hoặc|đến)\s*[0-9a-zđ]+)*)$/iu;
+
+/** Rejoins each wrapped inline "Điều N …" (or Chương/Mục/Phụ lục) cross-reference onto the line it was broken from — see WRAPPED_REFERENCE_LINE. */
+export function joinWrappedReferences(lines: string[]): string[] {
+  const joined: string[] = [];
+  for (const line of lines) {
+    const previous = joined[joined.length - 1];
+    if (
+      previous !== undefined &&
+      WRAPPED_REFERENCE_LINE.test(line) &&
+      DANGLING_REFERENCE_TAIL.test(previous)
+    ) {
+      joined[joined.length - 1] = `${previous} ${line}`;
+      continue;
+    }
+    joined.push(line);
+  }
+  return joined;
+}
 // §19 (docs/monitoring/law-index-flagged-documents.md): a period is the
 // default Khoản separator, but some older documents (pre-1990s citation
 // style, confirmed on 73-CP: "2- Những người nước ngoài...", "3- Những đối
@@ -586,10 +623,12 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // the same cheap way as NFC normalization above, no re-scrape needed.
   const withCorrectedQuotes = fullText.replace(/''/g, '"');
   const normalized = withCorrectedQuotes.normalize('NFC');
-  const lines = normalized
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+  const lines = joinWrappedReferences(
+    normalized
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0),
+  );
 
   const roots: ParsedDocumentNode[] = [];
   const stack: { node: ParsedDocumentNode; level: number }[] = [];
