@@ -450,6 +450,10 @@ The 8 still unresolved look genuinely absent from congbao:
 - 75/2019/QH14: neither its Luật nor its Nghị quyết neighbourhood lists it;
 - 04/2023/UBTVQH and 120/2026/UBTVQH15.
 
+**Two more defects behind discovery, found by running `CongbaoClientService` against live detail pages once discovery worked again (both fixed 2026-12-12):**
+- **Wrong document's text (data-integrity bug).** The detail page now JS-loads a list of other documents (`.item-newspaper`), each with its own `a[data-file]` download links: 42 links on a typical page against the document's own 2. `extractCongbaoPageData` took every `a[data-file]` on the page, so `downloadAndExtractText` downloaded ANOTHER document's file. Both 172/2025/NĐ-CP and 19/2011/NĐ-CP came back with the full text of 120/2026/VBHN-NĐ-NHNN under the correct title and attributes. Had the sample been re-run before this fix, wrong text would have been written under correct citations. Fix: links are taken from `.box-section--main .box-option-right` (the document's own option bar). Without that bar, every `a[data-file]` outside `.item-newspaper`/`.item--vb` is used. Verified live: 172/2025, 19/2011, 125/2025/QH15 and 429/2026 each extract their own text. No unit test: it runs inside `page.evaluate`, which the spec doesn't exercise.
+- **Running header leaking from 2010–2011 PDFs.** `CONGBAO_PDF_RUNNING_HEADER` only knew `…/Ngày 30-6-2014`. The 2011 archive writes `CÔNG BÁO/Số 171 + 172 ngày 05-4-2011` (space, lower-case), and 27 such lines leaked into 19/2011/NĐ-CP's text. The regex now accepts both. Regression tests in `congbao-client.service.spec.ts` → `stripRunningHeader`. Verified live: 0 header lines left in 19/2011/NĐ-CP and 79/2010/QĐ-TTg; 2013/2016/2025 PDFs were already clean.
+
 **Still to do:** re-run the 200-citation sample to measure congbao's contribution end to end.
 
 **Also note when probing by hand from Git Bash:** pass citations through a file, not argv. "NĐ" in argv is mangled (see CLAUDE.md) and makes every NĐ-CP citation look not-found, which nearly masked defect 2 during diagnosis.

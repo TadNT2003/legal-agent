@@ -235,6 +235,21 @@ describe('CongbaoClientService', () => {
   });
 
   describe('stripRunningHeader', () => {
+    it('strips the 2011 archive spelling (space + lower-case "ngày"), on either side of the page number', () => {
+      expect(
+        stripRunningHeader('CÔNG BÁO/Số 171 + 172 ngày 05-4-2011 \t23'),
+      ).toBe('');
+      expect(
+        stripRunningHeader('24 \tCÔNG BÁO/Số 171 + 172 ngày 05-4-2011'),
+      ).toBe('');
+    });
+
+    it('keeps body text that merely mentions the gazette', () => {
+      const line =
+        'Nghị định này được đăng Công báo số 171 ngày 05-4-2011 theo quy định.';
+      expect(stripRunningHeader(line)).toBe(line);
+    });
+
     it('strips the header when it trails the page number (odd/recto page)', () => {
       expect(
         stripRunningHeader('CÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3'),

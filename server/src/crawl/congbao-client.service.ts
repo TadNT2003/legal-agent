@@ -53,8 +53,11 @@ interface RawCongbaoPageData {
  * Stripped per page, before concatenation, matching the concern flagged in
  * docs/proposal/congbao-vanban-document-processing-pipeline.md.
  */
+// The 2011 archive spells it "CÔNG BÁO/Số 171 + 172 ngày 05-4-2011" (space,
+// lower-case "ngày") instead of ".../Ngày ..."; found live 2026-12-12 on
+// 19/2011/NĐ-CP, where 27 header lines had leaked into the text.
 const CONGBAO_PDF_RUNNING_HEADER =
-  /^\s*\d*\s*CÔNG\s+BÁO\/Số\s+.+?\/Ngày\s+[\d-]+\s*\d*\s*$/u;
+  /^\s*\d*\s*CÔNG\s+BÁO\/Số\s+.+?(?:\/|\s)\s*[Nn]gày\s+[\d-]+\s*\d*\s*$/u;
 
 export function stripRunningHeader(pageText: string): string {
   return pageText
@@ -440,7 +443,23 @@ function extractCongbaoPageData(): RawCongbaoPageData {
     })
     .filter((s) => s.categoryLabel);
 
-  const downloadLinks = Array.from(document.querySelectorAll('a[data-file]'))
+  // The document's OWN downloads sit in the main section's option bar. Since
+  // congbao's redesign the page also JS-loads a list of other documents
+  // (`.item-newspaper`, 40 links on a typical page) carrying their own
+  // a[data-file] links. A page-wide selector picked those up, and
+  // downloadAndExtractText then extracted ANOTHER document's text
+  // (law-index-flagged-documents.md §30). Outside the option bar, links in
+  // any listing item are excluded.
+  const ownLinks = document.querySelectorAll(
+    '.box-section--main .box-option-right a[data-file]',
+  );
+  const linkElements =
+    ownLinks.length > 0
+      ? Array.from(ownLinks)
+      : Array.from(document.querySelectorAll('a[data-file]')).filter(
+          (a) => !a.closest('.item-newspaper, .item--vb'),
+        );
+  const downloadLinks = linkElements
     .map((a) => ({
       href: a.getAttribute('href') ?? '',
       fileName: a.getAttribute('data-file') ?? '',
