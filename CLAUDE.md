@@ -222,13 +222,13 @@ Check `README.md` and `docs/schema/database-design.md` before building against t
 
 ### Where evaluation stands
 
-`docs/report/` holds dated, bilingual evaluation reports. Start with `2026-09-19-stage-abc-pipeline-overview.md`, then `2026-09-22-stage-abc-integration-evaluation.md`, then `2026-12-12-stage-abcd-reload-evaluation.md`.
+`docs/report/` holds dated, bilingual evaluation reports. Start with `2026-09-19-stage-abc-pipeline-overview.md`, then `2026-09-22-stage-abc-integration-evaluation.md`, then `2026-12-12-stage-abcd-reload-evaluation.md`, then `2026-12-12-congbao-source-measurement.md`.
 - 22/09 ran 200 genuinely new citations through A→B→C on the test stack: 185 synced, 0 pipeline errors. Corpus afterwards: 584 documents (344 with full text), 6,476 references, 46.6% of them dangling.
 - 12/12 rebuilt the test stack from an **empty** database and re-ran the same 200 through A→B→C→D1: 181 synced (87 full, 94 `metadata_only`), 1,774 references. **That is the test stack's current corpus**; the 22/09 corpus no longer exists.
 - 12/12 also found that congbao resolved 0/200 (flagged-documents §30), and that Stage C output varies materially between runs: an additive re-run added +51% rows.
 
 Open threads:
-- congbao discovery was fixed 2026-12-12 (flagged-documents §30) but not yet re-measured end to end on the 200-citation sample.
+- congbao discovery was fixed 2026-12-12 (flagged-documents §30) and measured on 50 of the 200 citations: 41/50 now come from congbao, and `full` went from 20 to 42 (`2026-12-12-congbao-source-measurement.md`). The full 200 haven't been re-run, and that run's Stage C used a different (local) model, so its reference counts aren't comparable.
 - vbpl.vn has never been validated end to end.
 - VLM non-determinism hasn't been studied at scale.
 - A duplicate-node-path backfill is paused at 70/636 (`2026-08-05-phase0-duplicate-node-paths.md`).
