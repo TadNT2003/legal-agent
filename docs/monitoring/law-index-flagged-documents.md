@@ -486,6 +486,19 @@ The 8 still unresolved look genuinely absent from congbao:
 
 Regression tests: `document-node.parser.spec.ts` → "hard-wrapped PDF cross-references (§31)": the 70/2015 shape end to end, five rejoin cases from real documents, and four must-not-join cases.
 
+**Follow-up 2026-12-12 — the wraps themselves are now undone for congbao PDFs.** `joinWrappedReferences` only rejoins the wraps that break the tree. `text-normalization/legal-text-normalizer.ts` now also has a `congbao-pdf` profile, applied in `CongbaoClientService` before the text is stored. It strips the running header (moved there from the client) and runs `reflowHardWrappedLines`, a conservative reflow:
+- Body only: from the first "Căn cứ"/structural heading to the first Phụ lục.
+- A line is never joined after a sentence/clause end, before a unit start (Điều…, Khoản, Điểm, bullet, quote, "Căn cứ", signature block, page number, rule line), across an all-caps line, or when either line contains a tab.
+- A heading only absorbs a lower-case continuation.
+
+Validated on 26 live congbao PDF texts (8,023 joins):
+- Every `dieu` count is unchanged.
+- The only `khoan` changes are 3 spurious Khoản that disappear: "2021 - 2025", "100.000.000 đồng", and "2025. Trường hợp…" at the start of a wrapped line.
+- Average line length goes from ~60 to ~130 characters.
+- A sample of upper-case-start joins was 43/45 correct; the two misses are a formula table inside the body and a source line missing its period.
+- The tab rule exists because a joined tabbed (justified) line made `looksLikeTableFragment` swallow a whole Khoản (172/2025/NĐ-CP Điều 29 khoản 2, 653/2019/UBTVQH14 Điều 3 khoản 3).
+- Every step is idempotent on both the 31-document congbao sample and the 94-document test corpus.
+
 **Not fixed by this:** 211/2025/QH15's congbao PDF text has its own lines out of order (`Điều 1` / content / `Điều 2` / list / `Điều 2. Tổ chức…`), so it still parses to 2 Điều plus an annex. That is a text-extraction problem specific to that PDF's layout, not a parser one.
 
 ---

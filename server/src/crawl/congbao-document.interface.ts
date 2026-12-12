@@ -12,6 +12,8 @@
  * leaving document.status NULL for congbao-sourced rows. industry/field
  * aren't exposed either (vbpl.vn-only attributes).
  */
+import type { LegalTextNormalizationCounts } from '../text-normalization/legal-text-normalizer';
+
 export interface CongbaoAttributes {
   citation: string;
   documentType: string;
@@ -52,6 +54,8 @@ export interface RawCongbaoPage {
   fullText: string | null;
   /** 'docx' | 'pdf' — which download congbao-client.service.ts actually decoded; null alongside a null fullText. */
   extractionMethod: string | null;
+  /** What the `congbao-pdf` normalization profile changed in the text (PDF only, else null) — see text-normalization/legal-text-normalizer.ts. */
+  textNormalization: LegalTextNormalizationCounts | null;
   /** Every download-gateway URL found on the page (PDF and, when present, DOCX/DOC), not just whichever one extraction used — same "keep every attachment URL" posture as ParsedChinhPhuDocument.attachmentFileUrls. */
   attachmentFileUrls: string[];
 }
@@ -62,6 +66,7 @@ export interface ParsedCongbaoDocument {
   attributes: CongbaoAttributes;
   fullText: string | null;
   extractionMethod: string | null;
+  textNormalization: LegalTextNormalizationCounts | null;
   attachmentFileUrls: string[];
   // relations (CONGBAO_RELATION_LABEL_MAP-mapped) removed here — Stage C
   // (docs/plan/reference-extraction-plan.vi.md) now extracts document_reference

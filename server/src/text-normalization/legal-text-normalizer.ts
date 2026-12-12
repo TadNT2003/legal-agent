@@ -20,7 +20,21 @@ export interface LegalTextNormalizationCounts {
   blankLinesDropped: number;
   /** Wrapped inline cross-references rejoined (see joinWrappedReferences). */
   wrappedReferencesJoined: number;
+  /** congbao "CÔNG BÁO/Số …" page-header lines removed (`congbao-pdf` only). */
+  congbaoRunningHeadersStripped: number;
+  /** Printed line-wraps rejoined (see reflowHardWrappedLines; `congbao-pdf` only). */
+  hardWrapsReflowed: number;
 }
+
+/**
+ * Which source-specific steps run on top of the common ones.
+ * - `default`: what the node parser applies to every source's text.
+ * - `congbao-pdf`: text taken straight from congbao's PDF text layer, which
+ *   keeps the printed page's running header and line-wraps — so headers are
+ *   stripped and wraps are rejoined, the way Stage B's VLM prompt already
+ *   asks for on OCR'd text.
+ */
+export type LegalTextNormalizationProfile = 'default' | 'congbao-pdf';
 
 export interface NormalizedLegalText {
   /** The normalized text, one trimmed non-blank line per `\n`. */
@@ -30,24 +44,59 @@ export interface NormalizedLegalText {
   applied: LegalTextNormalizationCounts;
 }
 
-export function normalizeLegalText(fullText: string): NormalizedLegalText {
+export function normalizeLegalText(
+  fullText: string,
+  profile: LegalTextNormalizationProfile = 'default',
+): NormalizedLegalText {
   const quotes = correctDoubledApostropheQuotes(fullText);
   const nfc = quotes.text.normalize('NFC');
 
   const rawLines = nfc.split(/\r?\n/).map((l) => l.trim());
-  const nonBlank = rawLines.filter((l) => l.length > 0);
+  const headers =
+    profile === 'congbao-pdf'
+      ? stripCongbaoRunningHeaders(rawLines)
+      : { lines: rawLines, count: 0 };
+  const nonBlank = headers.lines.filter((l) => l.length > 0);
   const joined = joinWrappedReferences(nonBlank);
+  const reflowed =
+    profile === 'congbao-pdf'
+      ? reflowHardWrappedLines(joined.lines)
+      : { lines: joined.lines, count: 0 };
 
   return {
-    text: joined.lines.join('\n'),
-    lines: joined.lines,
+    text: reflowed.lines.join('\n'),
+    lines: reflowed.lines,
     applied: {
       doubledApostropheQuotes: quotes.count,
       nfcNormalized: nfc === quotes.text ? 0 : 1,
-      blankLinesDropped: rawLines.length - nonBlank.length,
+      blankLinesDropped: headers.lines.length - nonBlank.length,
       wrappedReferencesJoined: joined.count,
+      congbaoRunningHeadersStripped: headers.count,
+      hardWrapsReflowed: reflowed.count,
     },
   };
+}
+
+/**
+ * congbao's own PDF pages carry an injected running header/footer —
+ * confirmed live on every sampled page: "CÔNG BÁO/Số 631 + 632/Ngày
+ * 30-6-2014" paired with a page number, on *either* side depending on
+ * whether the page is an odd/even folio ("...Ngày 30-6-2014 \t3" on page 1,
+ * "4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014" on page 2). Left in, it
+ * scatters through the middle of continuous Điều/Khoản/Điểm text once pages
+ * are concatenated. The 2011 archive spells it "CÔNG BÁO/Số 171 + 172 ngày
+ * 05-4-2011" (space, lower-case "ngày"); found live 2026-12-12 on
+ * 19/2011/NĐ-CP, where 27 header lines had leaked into the text.
+ */
+const CONGBAO_PDF_RUNNING_HEADER =
+  /^\s*\d*\s*CÔNG\s+BÁO\/Số\s+.+?(?:\/|\s)\s*[Nn]gày\s+[\d-]+\s*\d*\s*$/u;
+
+export function stripCongbaoRunningHeaders(lines: string[]): {
+  lines: string[];
+  count: number;
+} {
+  const kept = lines.filter((line) => !CONGBAO_PDF_RUNNING_HEADER.test(line));
+  return { lines: kept, count: lines.length - kept.length };
 }
 
 // A source-data quirk: some documents close a §12c quoted block with a
@@ -128,4 +177,103 @@ export function joinWrappedReferences(lines: string[]): {
     joined.push(line);
   }
   return { lines: joined, count };
+}
+
+// congbao's PDF text layer keeps the printed page's line-wraps: one output
+// line per printed line (~85 characters), not per paragraph. Stage B's VLM
+// prompt asks for those wraps to be undone on OCR'd text; text taken
+// straight from congbao's PDF never goes through Stage B, so the same thing
+// is done here, deterministically and conservatively — joining two real
+// paragraphs is worse than leaving a wrap in, so a line is only joined onto
+// the previous one when nothing suggests a real break:
+// - the previous line does not end a sentence/clause (. ; : ! ?, optionally
+//   followed by a closing quote or parenthesis — "./." included);
+// - the line does not start a unit (Điều/Chương/Phần/Mục/Tiểu mục/Phụ lục,
+//   a Khoản "1." / "1)" / "1 -", an Điểm "a)", a bullet, a quotation that
+//   opens an amendment block, "Căn cứ"/"Theo đề nghị", "Nơi nhận", a
+//   signature-block prefix, an HTML table tag, a bare page number, or a
+//   "______" rule line);
+// - neither line contains a tab: the PDF text layer writes one between
+//   columns (the two-column letterhead, "Mẫu số 01 \tĐơn …" annex lists) and
+//   between the words of a fully-justified line, and the parser reads a
+//   tabbed line as a flattened table row (looksLikeTableFragment) — joined
+//   onto a Khoản's first line, it turned the whole Khoản into inert text
+//   (172/2025/NĐ-CP Điều 29 khoản 2, 653/2019/UBTVQH14 Điều 3 khoản 3);
+// - neither line is all upper-case (headings, the national motto block,
+//   signature titles);
+// - a heading line (Điều/Chương/… above) only absorbs a following line that
+//   starts in lower case — the rest of a wrapped heading — never the first
+//   line of its body.
+// Only the body is reflowed: from the first "Căn cứ" line or structural
+// heading (the letterhead/title block above it is left as-is) up to the
+// first Phụ lục heading (annexes are mostly forms and tables, whose
+// line-per-cell text must not be run together).
+const UNIT_HEADING_LINE =
+  /^(?:Điều|Chương|Phần|Mục|Tiểu\s+mục)\s+[0-9IVXLCDM]+[a-zđ]?\b/iu;
+const PHU_LUC_LINE = /^Phụ\s+lục\b/iu;
+const BODY_START_LINE =
+  /^(?:Căn\s+cứ\b|(?:Điều|Chương|Phần)\s+[0-9IVXLCDM]+)/iu;
+const UNIT_START_LINE = new RegExp(
+  [
+    /^\d{1,3}[a-zđ]?(?:[.)]|\s*-)(?:\s|$)/u.source, // Khoản: "1.", "1)", "2- …"
+    /^[a-zđ]\)/u.source, // Điểm: "a)", "đ)"
+    /^[-–+•*]\s/u.source, // bullet
+    /^["“”‘’']/u.source, // quoted amendment block
+    /^(?:Căn\s+cứ|Theo\s+đề\s+nghị|Nơi\s+nhận)\b/u.source,
+    /^(?:TM|KT|TL|TUQ|Q)\.\s/u.source, // signature block
+    /^<\/?[a-z]/iu.source, // HTML table tag
+    /^\d+$/u.source, // bare page number
+    /^[_\-–=.*\s]+$/u.source, // rule line ("________")
+  ].join('|'),
+  'iu',
+);
+const SENTENCE_END = /[.;:!?]["”’')\]]*$/u;
+
+function isAllUpperCase(line: string): boolean {
+  return /\p{L}/u.test(line) && line === line.toLocaleUpperCase('vi');
+}
+
+function startsLowerCase(line: string): boolean {
+  const first = line.match(/\p{L}/u)?.[0];
+  return first !== undefined && first !== first.toLocaleUpperCase('vi');
+}
+
+function continuesPreviousLine(previous: string, line: string): boolean {
+  if (SENTENCE_END.test(previous)) return false;
+  if (/^\d+$/u.test(previous) || /^[_\-–=.*\s]+$/u.test(previous)) {
+    return false;
+  }
+  if (previous.includes('\t') || line.includes('\t')) return false;
+  if (PHU_LUC_LINE.test(line) || UNIT_HEADING_LINE.test(line)) return false;
+  if (UNIT_START_LINE.test(line)) return false;
+  if (isAllUpperCase(previous) || isAllUpperCase(line)) return false;
+  if (UNIT_HEADING_LINE.test(previous)) return startsLowerCase(line);
+  return true;
+}
+
+export function reflowHardWrappedLines(lines: string[]): {
+  lines: string[];
+  count: number;
+} {
+  const out: string[] = [];
+  let count = 0;
+  let inBody = false;
+  let inAnnex = false;
+  for (const line of lines) {
+    if (!inBody && BODY_START_LINE.test(line)) inBody = true;
+    if (inBody && PHU_LUC_LINE.test(line)) inAnnex = true;
+    const previous = out[out.length - 1];
+    if (
+      inBody &&
+      !inAnnex &&
+      previous !== undefined &&
+      continuesPreviousLine(previous, line)
+    ) {
+      out[out.length - 1] = `${previous} ${line}`;
+      count++;
+      continue;
+    }
+    out.push(line);
+  }
+  return { lines: out, count };
 }

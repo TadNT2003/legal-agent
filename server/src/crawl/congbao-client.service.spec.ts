@@ -18,10 +18,7 @@ import { chromium } from 'playwright';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
 import JSZip from 'jszip';
-import {
-  CongbaoClientService,
-  stripRunningHeader,
-} from './congbao-client.service';
+import { CongbaoClientService } from './congbao-client.service';
 
 const MOCK_CONFIG = {
   vbplBaseUrl: 'https://vbpl.vn',
@@ -169,7 +166,7 @@ describe('CongbaoClientService', () => {
       expect(result.attachmentFileUrls).toHaveLength(2);
     });
 
-    it('falls back to the PDF download and strips running headers per page', async () => {
+    it('falls back to the PDF download and normalizes it with the congbao-pdf profile', async () => {
       const { mockBrowser, mockContext } = createMockBrowser();
       const mockPage = createMockPage();
       (chromium.launch as jest.Mock).mockResolvedValue(mockBrowser);
@@ -189,11 +186,11 @@ describe('CongbaoClientService', () => {
           pages: [
             {
               num: 1,
-              text: 'Điều 1. Test\nCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3',
+              text: 'Điều 1. Test\n1. Nội dung bị ngắt\nCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3',
             },
             {
               num: 2,
-              text: '4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014\nĐiều 2. Test',
+              text: '4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014\nsang trang sau.\nĐiều 2. Test',
             },
           ],
         }),
@@ -205,7 +202,13 @@ describe('CongbaoClientService', () => {
       );
 
       expect(result.extractionMethod).toBe('pdf');
-      expect(result.fullText).toBe('Điều 1. Test\nĐiều 2. Test');
+      expect(result.fullText).toBe(
+        'Điều 1. Test\n1. Nội dung bị ngắt sang trang sau.\nĐiều 2. Test',
+      );
+      expect(result.textNormalization).toMatchObject({
+        congbaoRunningHeadersStripped: 2,
+        hardWrapsReflowed: 1,
+      });
       expect(destroy).toHaveBeenCalled();
     });
 
@@ -231,47 +234,6 @@ describe('CongbaoClientService', () => {
         service.fetchDocumentPage('https://evil.com/phish'),
       ).rejects.toThrow(BadRequestException);
       expect(chromium.launch).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('stripRunningHeader', () => {
-    it('strips the 2011 archive spelling (space + lower-case "ngày"), on either side of the page number', () => {
-      expect(
-        stripRunningHeader('CÔNG BÁO/Số 171 + 172 ngày 05-4-2011 \t23'),
-      ).toBe('');
-      expect(
-        stripRunningHeader('24 \tCÔNG BÁO/Số 171 + 172 ngày 05-4-2011'),
-      ).toBe('');
-    });
-
-    it('keeps body text that merely mentions the gazette', () => {
-      const line =
-        'Nghị định này được đăng Công báo số 171 ngày 05-4-2011 theo quy định.';
-      expect(stripRunningHeader(line)).toBe(line);
-    });
-
-    it('strips the header when it trails the page number (odd/recto page)', () => {
-      expect(
-        stripRunningHeader('CÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3'),
-      ).toBe('');
-    });
-
-    it('strips the header when it precedes the page number (even/verso page)', () => {
-      expect(
-        stripRunningHeader('4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014'),
-      ).toBe('');
-    });
-
-    it('leaves real body text untouched', () => {
-      expect(stripRunningHeader('Điều 1. Vị trí và chức năng')).toBe(
-        'Điều 1. Vị trí và chức năng',
-      );
-    });
-
-    it('strips only the header line, keeping the rest of the page intact', () => {
-      const page =
-        'Điều 1. Test\nCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3\nĐiều 2. Test';
-      expect(stripRunningHeader(page)).toBe('Điều 1. Test\nĐiều 2. Test');
     });
   });
 });

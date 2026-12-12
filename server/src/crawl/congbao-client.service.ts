@@ -12,6 +12,10 @@ import { Browser, BrowserContext, chromium, Page } from 'playwright';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
+import {
+  LegalTextNormalizationCounts,
+  normalizeLegalText,
+} from '../text-normalization/legal-text-normalizer';
 import { crawlConfig } from './crawl.config';
 import {
   CONGBAO_FILE_HOST,
@@ -38,32 +42,6 @@ interface RawCongbaoPageData {
   attributes: RawCongbaoAttributeEntry[];
   relations: RawCongbaoRelationSection[];
   downloadLinks: RawDownloadLink[];
-}
-
-/**
- * congbao's own PDF pages carry an injected running header/footer —
- * confirmed live on every sampled page: "CÔNG BÁO/Số 631 + 632/Ngày
- * 30-6-2014" paired with a page number, on *either* side depending on
- * whether the page is an odd/even folio ("...Ngày 30-6-2014 \t3" on page 1,
- * "4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014" on page 2 — a recto/verso
- * page-number-placement convention, not a random inconsistency). Left in,
- * this string scatters through the middle of continuous Điều/Khoản/Điểm
- * text once pages are concatenated — document-node.parser.ts was built
- * against vbpl.vn's page-concept-free text and has no reason to expect it.
- * Stripped per page, before concatenation, matching the concern flagged in
- * docs/proposal/congbao-vanban-document-processing-pipeline.md.
- */
-// The 2011 archive spells it "CÔNG BÁO/Số 171 + 172 ngày 05-4-2011" (space,
-// lower-case "ngày") instead of ".../Ngày ..."; found live 2026-12-12 on
-// 19/2011/NĐ-CP, where 27 header lines had leaked into the text.
-const CONGBAO_PDF_RUNNING_HEADER =
-  /^\s*\d*\s*CÔNG\s+BÁO\/Số\s+.+?(?:\/|\s)\s*[Nn]gày\s+[\d-]+\s*\d*\s*$/u;
-
-export function stripRunningHeader(pageText: string): string {
-  return pageText
-    .split(/\r?\n/)
-    .filter((line) => !CONGBAO_PDF_RUNNING_HEADER.test(line.trim()))
-    .join('\n');
 }
 
 /**
@@ -105,11 +83,22 @@ async function extractDocxText(buffer: Buffer): Promise<string> {
   return result.value;
 }
 
-async function extractPdfText(buffer: Buffer): Promise<string> {
+/**
+ * congbao's PDF text layer is the printed page, line for line: it carries
+ * congbao's injected "CÔNG BÁO/Số …" running header on every page and every
+ * printed line-wrap. Both are cleaned up by the `congbao-pdf` normalization
+ * profile (see text-normalization/legal-text-normalizer.ts), whose per-step
+ * counts are kept alongside the text in raw_source.
+ */
+async function extractPdfText(
+  buffer: Buffer,
+): Promise<{ text: string; normalization: LegalTextNormalizationCounts }> {
   const parser = new PDFParse({ data: buffer });
   try {
     const result = await parser.getText();
-    return result.pages.map((p) => stripRunningHeader(p.text)).join('\n');
+    const raw = result.pages.map((p) => p.text).join('\n');
+    const normalized = normalizeLegalText(raw, 'congbao-pdf');
+    return { text: normalized.text, normalization: normalized.applied };
   } finally {
     await parser.destroy();
   }
@@ -213,9 +202,8 @@ export class CongbaoClientService implements OnModuleDestroy {
       const data = await page.evaluate(extractCongbaoPageData);
 
       const attachmentFileUrls = data.downloadLinks.map((l) => l.href);
-      const { fullText, extractionMethod } = await this.downloadAndExtractText(
-        data.downloadLinks,
-      );
+      const { fullText, extractionMethod, textNormalization } =
+        await this.downloadAndExtractText(data.downloadLinks);
 
       const result: RawCongbaoPage = {
         sourceUrl: url,
@@ -224,6 +212,7 @@ export class CongbaoClientService implements OnModuleDestroy {
         relations: data.relations,
         fullText,
         extractionMethod,
+        textNormalization,
         attachmentFileUrls,
       };
 
@@ -245,22 +234,36 @@ export class CongbaoClientService implements OnModuleDestroy {
    * PDF is always present and always genuinely extractable, reaching for a
    * `.doc` parser would only ever be an optimization, never a coverage gap.
    */
-  private async downloadAndExtractText(
-    links: RawDownloadLink[],
-  ): Promise<{ fullText: string | null; extractionMethod: string | null }> {
+  private async downloadAndExtractText(links: RawDownloadLink[]): Promise<{
+    fullText: string | null;
+    extractionMethod: string | null;
+    textNormalization: LegalTextNormalizationCounts | null;
+  }> {
     const docx = links.find((l) => /\.docx$/i.test(l.fileName));
     const pdf = links.find((l) => /\.pdf$/i.test(l.fileName));
     const preferred = docx ?? pdf;
-    if (!preferred) return { fullText: null, extractionMethod: null };
+    if (!preferred) {
+      return {
+        fullText: null,
+        extractionMethod: null,
+        textNormalization: null,
+      };
+    }
 
     const buffer = await this.downloadFile(preferred.href);
     if (docx) {
       return {
         fullText: await extractDocxText(buffer),
         extractionMethod: 'docx',
+        textNormalization: null,
       };
     }
-    return { fullText: await extractPdfText(buffer), extractionMethod: 'pdf' };
+    const extracted = await extractPdfText(buffer);
+    return {
+      fullText: extracted.text,
+      extractionMethod: 'pdf',
+      textNormalization: extracted.normalization,
+    };
   }
 
   /**

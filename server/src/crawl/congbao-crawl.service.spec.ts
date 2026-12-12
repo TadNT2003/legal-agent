@@ -14,6 +14,7 @@ const makeRaw = (overrides?: Partial<RawCongbaoPage>): RawCongbaoPage => ({
   relations: [],
   fullText: 'Điều 1. Test',
   extractionMethod: 'pdf',
+  textNormalization: null,
   attachmentFileUrls: [],
   ...overrides,
 });

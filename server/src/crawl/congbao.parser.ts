@@ -65,6 +65,7 @@ export function parseCongbaoDocument(
     attributes: parseCongbaoAttributes(raw.attributes),
     fullText: raw.fullText,
     extractionMethod: raw.extractionMethod,
+    textNormalization: raw.textNormalization,
     attachmentFileUrls: raw.attachmentFileUrls,
   };
 }

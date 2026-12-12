@@ -149,6 +149,7 @@ export class CongbaoDocumentRepository {
         source: 'congbao.chinhphu.vn',
         fullText: parsed.fullText,
         extractionMethod: parsed.extractionMethod,
+        textNormalization: parsed.textNormalization,
         scrapedAt: new Date().toISOString(),
         sourceUrl: parsed.sourceUrl,
       },

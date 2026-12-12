@@ -80,6 +80,7 @@ const makeParsed = (
   },
   fullText: 'Điều 1. Vị trí và chức năng...',
   extractionMethod: 'pdf',
+  textNormalization: null,
   attachmentFileUrls: ['https://g7.cdnchinhphu.vn/api/download/stream?x'],
   relations: [],
   ...overrides,

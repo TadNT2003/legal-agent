@@ -32,6 +32,7 @@ const makeRaw = (overrides?: Partial<RawCongbaoPage>): RawCongbaoPage => ({
   relations: [],
   fullText: null,
   extractionMethod: null,
+  textNormalization: null,
   attachmentFileUrls: [],
   ...overrides,
 });
@@ -104,4 +105,3 @@ describe('parseCongbaoDocument', () => {
     expect(parsed.attributes.effectiveDateRaw).toBeNull();
   });
 });
-
