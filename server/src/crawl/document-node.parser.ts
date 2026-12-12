@@ -12,6 +12,8 @@
 // like mapValidityStatus/estimateAuthorityRank in document.repository.ts,
 // expect this to need calibration once run against live scraped text.
 
+import { normalizeLegalText } from '../text-normalization/legal-text-normalizer';
+
 export type DocumentNodeType =
   | 'phan'
   | 'chuong'
@@ -108,42 +110,11 @@ export function romanToArabic(raw: string): string {
 // recalibrate-against-real-data posture as the rest of this parser.
 const DIEU_KHOAN_PATTERN = /^Điều\s+(\d+)([a-zđ]?)\s*[.:]?\s*(.*)$/iu;
 
-// §31 (docs/monitoring/law-index-flagged-documents.md): text extracted from a
-// PDF (congbao.chinhphu.vn) keeps the printed page's hard line breaks, so an
-// inline cross-reference that wraps lands at the start of a line — "…quy định
-// tại khoản 3" / "Điều 3 Nghị định này hoặc…" — and DIEU_KHOAN_PATTERN's
-// optional separator (above) reads it as a heading. An already-seen ordinal
-// then trips wouldRestartDocumentWide and swallows every later Điều into a
-// generic annex (70/2015/NĐ-CP: 28 Điều → 3). A wrapped reference is
-// recognisable from the previous line, which stops mid-phrase on a word that
-// can only be followed by its target ("tại", "theo", "của", "các", or a
-// "khoản/điểm <ordinal list>" locator). A real heading never follows such a
-// line, and keeps its own separator ("Điều 3."), so only separator-less
-// "Điều N <text>" / "Điều N," / "Điều N;" lines are rejoined. The same wrap
-// hits "Phụ lục 3 Nghị định này…", which PHU_LUC_PATTERN would open as a
-// spurious annex (46/2012/NĐ-CP), and in principle "Chương II"/"Mục 2".
-const WRAPPED_REFERENCE_LINE =
-  /^(?:Điều|Chương|Mục|Phụ\s+lục)\s+[0-9IVXLCDM]+[a-zđ]?(?:\s+[^\s.:]|\s*[,;])/iu;
-const DANGLING_REFERENCE_TAIL =
-  /(?:^|\s)(?:tại|theo|của|các|(?:khoản|điểm)\s+[0-9a-zđ]+(?:\s*(?:,|và|hoặc|đến)\s*[0-9a-zđ]+)*)$/iu;
+// Wrapped inline cross-references that would match this pattern without
+// being headings ("…quy định tại" / "Điều 3 Nghị định này…") are rejoined
+// before parsing — see joinWrappedReferences in
+// text-normalization/legal-text-normalizer.ts (§31).
 
-/** Rejoins each wrapped inline "Điều N …" (or Chương/Mục/Phụ lục) cross-reference onto the line it was broken from — see WRAPPED_REFERENCE_LINE. */
-export function joinWrappedReferences(lines: string[]): string[] {
-  const joined: string[] = [];
-  for (const line of lines) {
-    const previous = joined[joined.length - 1];
-    if (
-      previous !== undefined &&
-      WRAPPED_REFERENCE_LINE.test(line) &&
-      DANGLING_REFERENCE_TAIL.test(previous)
-    ) {
-      joined[joined.length - 1] = `${previous} ${line}`;
-      continue;
-    }
-    joined.push(line);
-  }
-  return joined;
-}
 // §19 (docs/monitoring/law-index-flagged-documents.md): a period is the
 // default Khoản separator, but some older documents (pre-1990s citation
 // style, confirmed on 73-CP: "2- Những người nước ngoài...", "3- Những đối
@@ -594,41 +565,12 @@ export function detectDuplicateOrdinals(tree: ParsedDocumentNode[]): boolean {
 }
 
 export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
-  // §16 (docs/monitoring/law-index-flagged-documents.md): some documents'
-  // scraped fullText is Unicode NFD (combining marks decomposed, e.g. "ề" =
-  // U+0065 U+0302 U+0300) rather than NFC (precomposed, single codepoint).
-  // Every Vietnamese-diacritic literal in this file's patterns — "Điều",
-  // "Chương", "Nơi nhận", etc. — is NFC, so an NFD line silently fails every
-  // match despite being visually and semantically identical text: a whole
-  // Điều/Chương heading goes unrecognized and its content is absorbed into
-  // whatever node was previously open. Confirmed live on 368/2025/NĐ-CP
-  // ("Điều 6." heading, byte-inspected as NFD, never matched
-  // DIEU_KHOAN_PATTERN). Normalizing once here — rather than in
-  // vbpl-client.service.ts at scrape time — fixes both already-stored
-  // documents (re-parseable from document.raw_source.fullText with no
-  // re-scrape, same posture as §13's fix) and any future scrape, since this
-  // function is the sole entry point from raw text to the node tree either
-  // way.
-  // A source-data quirk, not a parser one: some documents close a §12c
-  // quoted block with a doubled straight apostrophe ('') instead of any
-  // recognized quote character — confirmed on 02/2002/QH11 (opens with a
-  // normal straight " at "được sửa đổi, bổ sung như sau:", but the closing
-  // mark at the end of the quoted passage is '' throughout, 27 times, 0
-  // curly quotes anywhere in the document). `updateQuoteDepth` below only
-  // tracks "/"/" — teaching it a 4th, source-typo-specific closing glyph
-  // would make quote-tracking's own logic responsible for a fact about this
-  // one site's data entry rather than about quoting conventions in general.
-  // Correcting it in the text once here (matching the opening style already
-  // used in the same document — straight " open, straight " close) fixes it
-  // the same cheap way as NFC normalization above, no re-scrape needed.
-  const withCorrectedQuotes = fullText.replace(/''/g, '"');
-  const normalized = withCorrectedQuotes.normalize('NFC');
-  const lines = joinWrappedReferences(
-    normalized
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0),
-  );
+  // Every source's raw text is normalized here first (NFC, quote typos,
+  // blank lines, wrapped cross-references) — see
+  // text-normalization/legal-text-normalizer.ts. This function is the sole
+  // entry point from raw text to the node tree, so already-stored documents
+  // pick up any normalization fix on a plain re-parse, no re-scrape needed.
+  const { lines } = normalizeLegalText(fullText);
 
   const roots: ParsedDocumentNode[] = [];
   const stack: { node: ParsedDocumentNode; level: number }[] = [];
