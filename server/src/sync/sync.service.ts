@@ -1,4 +1,9 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { and, eq, ilike, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentRepository } from '../persistence/document.repository';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
@@ -6,6 +11,15 @@ import { document, documentReference } from '../persistence/schema';
 import { extractCitationFromTitle } from '../crawl/vbpl.parser';
 import { ReferenceExtractionService } from '../reference-extraction/reference-extraction.service';
 import type { SyncRefsResultItem } from './dto/sync-refs-response.dto';
+import type { RenormalizeTextResultDto } from './dto/renormalize-text-response.dto';
+import {
+  countDieuNodes,
+  parseDocumentBody,
+} from '../crawl/document-node.parser';
+import {
+  isLegalTextNormalizationProfile,
+  normalizeLegalText,
+} from '../text-normalization/legal-text-normalizer';
 
 @Injectable()
 export class SyncService {
@@ -469,5 +483,106 @@ export class SyncService {
       unitsProcessed,
       referencesInserted,
     };
+  }
+
+  /**
+   * Re-applies a document's stored normalization profile to its stored
+   * original text (raw_source.originalText) — the no-network way to roll a
+   * text-normalization rule change out to already-stored documents. A
+   * changed document gets its fullText replaced, then the same node rebuild
+   * + Stage C re-run as rebuildDocumentNodes (outbound references are
+   * deleted by the rebuild's CASCADE and re-extracted). content_version is
+   * left alone: it hashes the source's own text, which hasn't changed.
+   */
+  async renormalizeText(
+    documentIds: string[] | undefined,
+    dryRun: boolean,
+  ): Promise<RenormalizeTextResultDto[]> {
+    if (!dryRun && !documentIds?.length) {
+      throw new BadRequestException(
+        'documentIds is required unless dryRun is true — each changed document re-runs Stage C',
+      );
+    }
+
+    const db = this.docRepo.getDb();
+    const docs = await db.query.document.findMany({
+      where: documentIds?.length
+        ? inArray(document.id, documentIds)
+        : sql`${document.rawSource} ? 'originalText' and ${document.rawSource}->>'originalText' is not null`,
+      columns: { id: true, citationId: true, rawSource: true },
+    });
+    if (documentIds?.length) {
+      const found = new Set(docs.map((d) => d.id));
+      const missing = documentIds.filter((id) => !found.has(id));
+      if (missing.length) {
+        throw new NotFoundException(
+          `Documents not found: ${missing.join(', ')}`,
+        );
+      }
+    }
+
+    const results: RenormalizeTextResultDto[] = [];
+    for (const doc of docs) {
+      const raw = (doc.rawSource ?? {}) as Record<string, unknown> & {
+        fullText?: string | null;
+        originalText?: string | null;
+        textNormalization?: { profile?: unknown } | null;
+      };
+      const base = { documentId: doc.id, citationId: doc.citationId };
+      const profile = raw.textNormalization?.profile;
+      if (!raw.originalText || !isLegalTextNormalizationProfile(profile)) {
+        results.push({
+          ...base,
+          outcome: 'skipped',
+          reason:
+            'no stored original text and normalization profile (raw_source.originalText / textNormalization.profile) — re-sync the document with force to store them',
+        });
+        continue;
+      }
+
+      const normalized = normalizeLegalText(raw.originalText, profile);
+      const before = raw.fullText ?? '';
+      const detail = {
+        profile,
+        lines: {
+          before: before ? before.split('\n').length : 0,
+          after: normalized.lines.length,
+        },
+        applied: { ...normalized.applied },
+      };
+      if (normalized.text === before) {
+        results.push({ ...base, outcome: 'unchanged', ...detail });
+        continue;
+      }
+      if (countDieuNodes(parseDocumentBody(normalized.text)) === 0) {
+        results.push({
+          ...base,
+          outcome: 'skipped',
+          reason:
+            'the re-normalized text parses to 0 Điều nodes (Gate 3 would reject it) — nothing written',
+          ...detail,
+        });
+        continue;
+      }
+      if (dryRun) {
+        results.push({ ...base, outcome: 'would_change', ...detail });
+        continue;
+      }
+
+      await db
+        .update(document)
+        .set({
+          rawSource: {
+            ...raw,
+            fullText: normalized.text,
+            textNormalization: { profile, applied: normalized.applied },
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(document.id, doc.id));
+      const rebuild = await this.rebuildDocumentNodes(doc.id);
+      results.push({ ...base, outcome: 'renormalized', ...detail, rebuild });
+    }
+    return results;
   }
 }

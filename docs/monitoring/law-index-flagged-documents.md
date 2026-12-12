@@ -499,6 +499,8 @@ Validated on 26 live congbao PDF texts (8,023 joins):
 - The tab rule exists because a joined tabbed (justified) line made `looksLikeTableFragment` swallow a whole Khoản (172/2025/NĐ-CP Điều 29 khoản 2, 653/2019/UBTVQH14 Điều 3 khoản 3).
 - Every step is idempotent on both the 31-document congbao sample and the 94-document test corpus.
 
+The extracted text is stored as `raw_source.originalText` (and congbao's `content_version` hashes it, not the normalized text). A later rule change is therefore rolled out with `POST /sync/text/renormalize` instead of a re-scrape: `dryRun: true` lists the affected documents, and a write replaces `fullText`, rebuilds the tree and re-runs Stage C.
+
 **Not fixed by this:** 211/2025/QH15's congbao PDF text has its own lines out of order (`Điều 1` / content / `Điều 2` / list / `Điều 2. Tổ chức…`), so it still parses to 2 Điều plus an annex. That is a text-extraction problem specific to that PDF's layout, not a parser one.
 
 ---

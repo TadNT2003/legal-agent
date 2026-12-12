@@ -12,6 +12,8 @@ import { ReExtractLlmRefsDto } from './dto/re-extract-llm-refs.dto';
 import { ReExtractLlmRefsResponseDto } from './dto/re-extract-llm-refs-response.dto';
 import { RebuildNodesDto } from './dto/rebuild-nodes.dto';
 import { RebuildNodesResponseDto } from './dto/rebuild-nodes-response.dto';
+import { RenormalizeTextDto } from './dto/renormalize-text.dto';
+import { RenormalizeTextResponseDto } from './dto/renormalize-text-response.dto';
 import { SyncRefsBulkByCitationDto } from './dto/sync-refs-bulk-by-citation.dto';
 import { SyncRefsBulkByCitationResponseDto } from './dto/sync-refs-bulk-by-citation-response.dto';
 import { SyncRefsByCitationDto } from './dto/sync-refs-by-citation.dto';
@@ -115,6 +117,32 @@ export class SyncController {
   @Post('nodes/rebuild')
   rebuildNodes(@Body() dto: RebuildNodesDto) {
     return this.service.rebuildDocumentNodes(dto.documentId);
+  }
+
+  @ApiOperation({
+    summary: 'Re-apply text normalization to stored documents',
+    description:
+      "Re-runs each document's stored normalization profile " +
+      '(raw_source.textNormalization.profile, e.g. congbao-pdf) over its stored ' +
+      'original text (raw_source.originalText) with the current rules — no ' +
+      'network access. Use it to roll a text-normalization/legal-text-normalizer.ts ' +
+      'change out to documents already in Postgres. A document whose text ' +
+      'changes gets its raw_source.fullText replaced and its node tree rebuilt, ' +
+      'with Stage C re-run, exactly like POST /sync/nodes/rebuild. Run with ' +
+      'dryRun first (no documentIds needed) to see which documents would change. ' +
+      'Documents stored without an original text (every non-congbao-PDF source, ' +
+      'and congbao PDFs synced before originals were kept) are skipped.',
+  })
+  @ApiCreatedResponse({ type: RenormalizeTextResponseDto })
+  @ApiNotFoundResponse({ description: 'A requested document was not found.' })
+  @Post('text/renormalize')
+  async renormalizeText(@Body() dto: RenormalizeTextDto) {
+    return {
+      results: await this.service.renormalizeText(
+        dto.documentIds,
+        dto.dryRun ?? false,
+      ),
+    };
   }
 
   @ApiOperation({

@@ -13,8 +13,8 @@ import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
 import {
-  LegalTextNormalizationCounts,
   normalizeLegalText,
+  StoredTextNormalization,
 } from '../text-normalization/legal-text-normalizer';
 import { crawlConfig } from './crawl.config';
 import {
@@ -87,18 +87,25 @@ async function extractDocxText(buffer: Buffer): Promise<string> {
  * congbao's PDF text layer is the printed page, line for line: it carries
  * congbao's injected "CÔNG BÁO/Số …" running header on every page and every
  * printed line-wrap. Both are cleaned up by the `congbao-pdf` normalization
- * profile (see text-normalization/legal-text-normalizer.ts), whose per-step
- * counts are kept alongside the text in raw_source.
+ * profile (see text-normalization/legal-text-normalizer.ts). The extracted
+ * text is kept too, so the profile can be re-applied when its rules change.
  */
 async function extractPdfText(
   buffer: Buffer,
-): Promise<{ text: string; normalization: LegalTextNormalizationCounts }> {
+): Promise<{ text: string; normalization: StoredTextNormalization }> {
   const parser = new PDFParse({ data: buffer });
   try {
     const result = await parser.getText();
     const raw = result.pages.map((p) => p.text).join('\n');
     const normalized = normalizeLegalText(raw, 'congbao-pdf');
-    return { text: normalized.text, normalization: normalized.applied };
+    return {
+      text: normalized.text,
+      normalization: {
+        profile: 'congbao-pdf',
+        originalText: raw,
+        applied: normalized.applied,
+      },
+    };
   } finally {
     await parser.destroy();
   }
@@ -237,7 +244,7 @@ export class CongbaoClientService implements OnModuleDestroy {
   private async downloadAndExtractText(links: RawDownloadLink[]): Promise<{
     fullText: string | null;
     extractionMethod: string | null;
-    textNormalization: LegalTextNormalizationCounts | null;
+    textNormalization: StoredTextNormalization | null;
   }> {
     const docx = links.find((l) => /\.docx$/i.test(l.fileName));
     const pdf = links.find((l) => /\.pdf$/i.test(l.fileName));

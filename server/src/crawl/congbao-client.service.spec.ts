@@ -163,6 +163,7 @@ describe('CongbaoClientService', () => {
       expect(mammoth.extractRawText).toHaveBeenCalled();
       expect(result.fullText).toBe('Điều 1. Test\n');
       expect(result.extractionMethod).toBe('docx');
+      expect(result.textNormalization).toBeNull();
       expect(result.attachmentFileUrls).toHaveLength(2);
     });
 
@@ -206,8 +207,10 @@ describe('CongbaoClientService', () => {
         'Điều 1. Test\n1. Nội dung bị ngắt sang trang sau.\nĐiều 2. Test',
       );
       expect(result.textNormalization).toMatchObject({
-        congbaoRunningHeadersStripped: 2,
-        hardWrapsReflowed: 1,
+        profile: 'congbao-pdf',
+        originalText:
+          'Điều 1. Test\n1. Nội dung bị ngắt\nCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014 \t3\n4 \tCÔNG BÁO/Số 631 + 632/Ngày 30-6-2014\nsang trang sau.\nĐiều 2. Test',
+        applied: { congbaoRunningHeadersStripped: 2, hardWrapsReflowed: 1 },
       });
       expect(destroy).toHaveBeenCalled();
     });

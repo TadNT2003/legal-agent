@@ -34,7 +34,33 @@ export interface LegalTextNormalizationCounts {
  *   stripped and wraps are rejoined, the way Stage B's VLM prompt already
  *   asks for on OCR'd text.
  */
-export type LegalTextNormalizationProfile = 'default' | 'congbao-pdf';
+export const LEGAL_TEXT_NORMALIZATION_PROFILES = [
+  'default',
+  'congbao-pdf',
+] as const;
+export type LegalTextNormalizationProfile =
+  (typeof LEGAL_TEXT_NORMALIZATION_PROFILES)[number];
+
+export function isLegalTextNormalizationProfile(
+  value: unknown,
+): value is LegalTextNormalizationProfile {
+  return (LEGAL_TEXT_NORMALIZATION_PROFILES as readonly unknown[]).includes(
+    value,
+  );
+}
+
+/**
+ * How a source's text was normalized before it was stored — kept with the
+ * document (raw_source.originalText + raw_source.textNormalization) so the
+ * same profile can be re-applied to the original text when the rules
+ * change, without re-scraping (POST /sync/text/renormalize).
+ */
+export interface StoredTextNormalization {
+  profile: LegalTextNormalizationProfile;
+  /** The text exactly as extracted from the source, before the profile ran. */
+  originalText: string;
+  applied: LegalTextNormalizationCounts;
+}
 
 export interface NormalizedLegalText {
   /** The normalized text, one trimmed non-blank line per `\n`. */

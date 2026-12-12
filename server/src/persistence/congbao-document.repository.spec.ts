@@ -241,6 +241,64 @@ describe('CongbaoDocumentRepository (SQLite integration)', () => {
       expect(second.documentId).toBe(first.documentId);
     });
 
+    it('stores the original text and normalization profile alongside the normalized fullText', async () => {
+      const normalization = {
+        profile: 'congbao-pdf' as const,
+        originalText: 'Điều 1. Vị trí\nvà chức năng...',
+        applied: {
+          doubledApostropheQuotes: 0,
+          nfcNormalized: 0,
+          blankLinesDropped: 0,
+          wrappedReferencesJoined: 0,
+          congbaoRunningHeadersStripped: 0,
+          hardWrapsReflowed: 1,
+        },
+      };
+      const result = await repo.upsertDocument(
+        makeParsed({
+          fullText: 'Điều 1. Vị trí và chức năng...',
+          textNormalization: normalization,
+        }),
+      );
+
+      const row = sqlite
+        .prepare('SELECT raw_source FROM document WHERE id = ?')
+        .get(result.documentId) as { raw_source: string };
+      const rawSource = JSON.parse(row.raw_source);
+      expect(rawSource.fullText).toBe('Điều 1. Vị trí và chức năng...');
+      expect(rawSource.originalText).toBe(normalization.originalText);
+      expect(rawSource.textNormalization).toEqual({
+        profile: 'congbao-pdf',
+        applied: normalization.applied,
+      });
+    });
+
+    it('keys content_version on the original text, so a normalization-rule change alone is not a content change', async () => {
+      const normalization = (fullText: string) => ({
+        fullText,
+        textNormalization: {
+          profile: 'congbao-pdf' as const,
+          originalText: 'Điều 1. Vị trí\nvà chức năng...',
+          applied: {
+            doubledApostropheQuotes: 0,
+            nfcNormalized: 0,
+            blankLinesDropped: 0,
+            wrappedReferencesJoined: 0,
+            congbaoRunningHeadersStripped: 0,
+            hardWrapsReflowed: 0,
+          },
+        },
+      });
+      await repo.upsertDocument(
+        makeParsed(normalization('Điều 1. Vị trí\nvà chức năng...')),
+      );
+      const second = await repo.upsertDocument(
+        makeParsed(normalization('Điều 1. Vị trí và chức năng...')),
+      );
+
+      expect(second.changed).toBe(false);
+    });
+
     it('reuses an existing issuing_body row rather than creating a duplicate', async () => {
       sqlite.exec(
         `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-existing', 'CHÍNH PHỦ', 5, 'national')`,

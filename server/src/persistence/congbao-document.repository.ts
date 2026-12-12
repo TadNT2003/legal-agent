@@ -9,7 +9,11 @@ import { DocumentRepository } from './document.repository';
 
 function computeCongbaoContentVersion(parsed: ParsedCongbaoDocument): string {
   const hash = createHash('sha256');
-  hash.update(parsed.fullText ?? '');
+  // The source's own text, not the normalized one: content_version tracks
+  // whether congbao changed the document. A normalization-rule change is
+  // applied to stored documents explicitly (POST /sync/text/renormalize),
+  // not by a re-scrape looking like a content change.
+  hash.update(parsed.textNormalization?.originalText ?? parsed.fullText ?? '');
   hash.update(parsed.attributes.citation);
   hash.update(parsed.title);
   hash.update(parsed.attributes.issuingBody);
@@ -149,7 +153,13 @@ export class CongbaoDocumentRepository {
         source: 'congbao.chinhphu.vn',
         fullText: parsed.fullText,
         extractionMethod: parsed.extractionMethod,
-        textNormalization: parsed.textNormalization,
+        originalText: parsed.textNormalization?.originalText ?? null,
+        textNormalization: parsed.textNormalization
+          ? {
+              profile: parsed.textNormalization.profile,
+              applied: parsed.textNormalization.applied,
+            }
+          : null,
         scrapedAt: new Date().toISOString(),
         sourceUrl: parsed.sourceUrl,
       },
