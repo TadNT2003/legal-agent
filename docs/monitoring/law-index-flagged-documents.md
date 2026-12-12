@@ -414,6 +414,29 @@ SELECT id, citation_id FROM document WHERE index_scope = 'full' ORDER BY citatio
 
 Regression tests: `reference-extraction.parser.spec.ts` (salvage cases and per-candidate validation) and `bifrost-reference-extractor.service.spec.ts` → "drops a malformed candidate without retrying".
 
+### 30. congbao.chinhphu.vn discovery resolves nothing: listing parser broken by a site redesign, and a too-narrow search window
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ❌ Open — found 2026-12-12, not fixed                                                                                                                                              |
+| **Found**         | 2026-12-12, writing [`../report/2026-12-12-stage-abcd-reload-evaluation.md`](../report/2026-12-12-stage-abcd-reload-evaluation.md) §6: all 181 synced documents came from vanban.chinhphu.vn |
+| **Docs affected** | Every citation since the site redesign (date unknown): 200/200 of the 2026-12-11 reload fell through congbao                                                                          |
+| **DB impact**     | Nothing wrong written. Every document goes through vanban.chinhphu.vn + Stage B OCR instead of congbao's deterministic text, so more `metadata_only` (seal rejections, `.doc`/`.rtf`) and more "not found" for UBTVQH instruments |
+
+**Symptom:** `stage-a-events.jsonl` has `congbao.chinhphu.vn did not find "…" — falling through to the next source` for every citation, while `https://congbao.chinhphu.vn/` answers HTTP 200 from both the host and the server container.
+
+**Root cause, two independent defects:**
+1. `parseCongbaoListingPage` (`crawl/congbao-listing.parser.ts`) takes each item from a `[data-url]` element and expects that element's own text to contain `Ký hiệu:` and `Ban hành:`. The current listing HTML wraps each item in `div.item--vb` (with `data-id`). `data-url` now sits only on the item's share/copy-link buttons, whose text is "Chia sẻ văn bản" / "Copy link chi tiết", so every page parses to 0 items. `CongbaoDiscoveryService.resolveWithinCategory` then returns `null` after page 1. Verified on `nghi-dinh-l1`: 277 pages, 10 items each, 0 parsed.
+2. Even with items parsed, `resolveWithinCategory`'s binary search stops at the first probed page whose first item has the target **year**, then scans only `LINEAR_SCAN_WINDOW = 2` pages either side. At 10 items per page a year of Nghị định spans ~40 pages. With a patched parser in a probe, 6/6 sampled NĐ-CP/QĐ-TTg citations still missed, including 429/2026/NĐ-CP on page 1; only a Luật (small category) was found. `../proposal/congbao-source-evaluation.md` designed the search on the full issue date, which the implementation doesn't have.
+
+**Fix (to do):**
+- Parse `.item--vb` containers, keeping the old `[data-url]` layout as a fallback.
+- Within the target year, search by citation number or issue date instead of stopping at any page of that year, or scan every page of the year as a bounded fallback.
+- Add a fixture captured from the current HTML as a regression test.
+- Then re-run the 200-citation sample to measure congbao's contribution.
+
+**Also note when probing by hand from Git Bash:** pass citations through a file, not argv. "NĐ" in argv is mangled (see CLAUDE.md) and makes every NĐ-CP citation look not-found, which nearly masked defect 2 during diagnosis.
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
