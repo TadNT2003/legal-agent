@@ -215,6 +215,82 @@ describe('CongbaoClientService', () => {
       expect(destroy).toHaveBeenCalled();
     });
 
+    it('uses the PDF instead when the DOCX text parses to 0 Điều (auto-numbered headings, §32)', async () => {
+      const { mockBrowser, mockContext } = createMockBrowser();
+      const mockPage = createMockPage();
+      (chromium.launch as jest.Mock).mockResolvedValue(mockBrowser);
+      (mockContext.newPage as jest.Mock).mockResolvedValue(mockPage);
+      mockPage.evaluate.mockResolvedValueOnce({
+        ...PAGE_DATA,
+        downloadLinks: [
+          {
+            href: 'https://g7.cdnchinhphu.vn/api/download/stream?Url=abc&file_name=x.docx',
+            fileName: 'x.docx',
+          },
+          {
+            href: 'https://g7.cdnchinhphu.vn/api/download/stream?Url=abc&file_name=x.pdf',
+            fileName: 'x.pdf',
+          },
+        ],
+      });
+      // Word auto-numbering dropped "Điều 1." — only the heading title is left.
+      (mammoth.extractRawText as jest.Mock).mockResolvedValue({
+        value:
+          'Căn cứ Luật Lâm nghiệp;\n Sửa đổi, bổ sung Điều 9\n1. Nội dung.\n',
+        messages: [],
+      });
+      (PDFParse as unknown as jest.Mock).mockImplementation(() => ({
+        getText: jest.fn().mockResolvedValue({
+          pages: [
+            { num: 1, text: 'Điều 1. Sửa đổi, bổ sung Điều 9\n1. Nội dung.' },
+          ],
+        }),
+        destroy: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const result = await service.fetchDocumentPage(
+        'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+      );
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://g7.cdnchinhphu.vn/api/download/stream?Url=abc&file_name=x.pdf',
+        expect.anything(),
+      );
+      expect(result.extractionMethod).toBe('pdf');
+      expect(result.fullText).toBe(
+        'Điều 1. Sửa đổi, bổ sung Điều 9\n1. Nội dung.',
+      );
+    });
+
+    it('strips NUL characters from PDF text, which Postgres cannot store (§32)', async () => {
+      const { mockBrowser, mockContext } = createMockBrowser();
+      const mockPage = createMockPage();
+      (chromium.launch as jest.Mock).mockResolvedValue(mockBrowser);
+      (mockContext.newPage as jest.Mock).mockResolvedValue(mockPage);
+      mockPage.evaluate.mockResolvedValueOnce({
+        ...PAGE_DATA,
+        downloadLinks: [
+          {
+            href: 'https://g7.cdnchinhphu.vn/api/download/stream?Url=abc&file_name=x.pdf',
+            fileName: 'x.pdf',
+          },
+        ],
+      });
+      (PDFParse as unknown as jest.Mock).mockImplementation(() => ({
+        getText: jest.fn().mockResolvedValue({
+          pages: [{ num: 1, text: 'Điều 1. Test\nCông đoạn 5\n\u0000' }],
+        }),
+        destroy: jest.fn().mockResolvedValue(undefined),
+      }));
+
+      const result = await service.fetchDocumentPage(
+        'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+      );
+
+      expect(result.fullText).not.toContain('\u0000');
+      expect(result.textNormalization?.originalText).not.toContain('\u0000');
+    });
+
     it('refuses to download from an unexpected file host', async () => {
       const { mockBrowser, mockContext } = createMockBrowser();
       const mockPage = createMockPage();

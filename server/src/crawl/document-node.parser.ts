@@ -341,6 +341,28 @@ function isCitingColon(line: string): boolean {
   return line.endsWith(':') && CITING_VERB_PATTERN.test(line);
 }
 
+const SENTENCE_END_LINE = /[.;:!?]["”’')\]]*[.;]?$/u;
+
+/**
+ * True when `line` is the citing document's next Điều heading while a
+ * quote is still open — the only point where an unclosed quote is given up
+ * (§32). Requires exactly last+1 with no letter suffix, a heading with text
+ * after the number, no quote mark of its own, and a sentence-ending line
+ * before it.
+ */
+function isNextOuterDieuHeading(
+  line: string,
+  lastOuterDieuNumber: number | null,
+  previousLine: string | undefined,
+): boolean {
+  if (lastOuterDieuNumber === null || previousLine === undefined) return false;
+  if (/["“”]/u.test(line)) return false;
+  const match = line.match(DIEU_KHOAN_PATTERN);
+  if (!match || match[2] || !match[3]) return false;
+  if (Number(match[1]) !== lastOuterDieuNumber + 1) return false;
+  return SENTENCE_END_LINE.test(previousLine);
+}
+
 function startsWithOpenQuote(line: string): boolean {
   return line.length > 0 && (line[0] === '"' || line[0] === '“');
 }
@@ -618,6 +640,9 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // Khoản/Điểm/container, so it can't leak into unrelated later content
   // that happens to open with an unrelated quote for some other reason.
   let citingQuoteActive = false;
+  // The citing document's own last opened Điều number — the recovery point
+  // for an unclosed quote (see isNextOuterDieuHeading).
+  let lastOuterDieuNumber: number | null = null;
   // §17 outer-grouping suppression — see GROUP_MARKER_PATTERN above. The
   // FIRST marker seen (per container scope) is left alone so its own
   // "1./2./3." list stays real structure; only the SECOND and later markers
@@ -933,14 +958,20 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     // Điều/Chương), since real quoted target text routinely itself contains
     // "Điều N. <heading>"-shaped lines (that's the whole failure mode this
     // fixes: the target document's own Điều/Khoản structure must stay
-    // suppressed, not open real sibling nodes). Deliberate trade-off, same
-    // posture as this file's other best-effort rules: an in-source quote
-    // that never actually closes (malformed/truncated text) would suppress
-    // everything for the rest of the document rather than recovering at the
-    // next real heading — not observed in any confirmed sample, and no
-    // safety-net line cap is applied for it; revisit if a real corpus
-    // example surfaces it.
-    if (quoteDepth > 0) {
+    // suppressed, not open real sibling nodes).
+    //
+    // An in-source quote that never closes used to suppress everything for
+    // the rest of the document. Confirmed on 14/2022/NĐ-CP's congbao PDF: the
+    // quoted replacement of the target's Điều 120 has no closing ” in the
+    // source itself, and Điều 2–6 of the citing decree vanished into Điều 1
+    // (flagged-documents §32). The one recovery point: a heading for the
+    // citing document's NEXT Điều (last real Điều + 1, no letter suffix),
+    // right after a line that ends a sentence. Quoted target text restarts
+    // its own numbering, so it rarely lands on exactly that ordinal.
+    if (
+      quoteDepth > 0 &&
+      !isNextOuterDieuHeading(line, lastOuterDieuNumber, lines[i - 1])
+    ) {
       quoteDepth = updateQuoteDepth(quoteDepth, line);
       const current = stack[stack.length - 1]?.node;
       if (current) appendText(current, line);
@@ -991,6 +1022,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
         continue;
       }
       seenDieu.add(ordinal);
+      lastOuterDieuNumber = Number(dieuMatch[1]);
       const label = `Điều ${ordinal}`;
       const [heading, skip] = resolveHeading(dieuMatch[3], lines, i);
       i += skip;

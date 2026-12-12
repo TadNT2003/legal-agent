@@ -17,6 +17,7 @@ import {
   StoredTextNormalization,
 } from '../text-normalization/legal-text-normalizer';
 import { crawlConfig } from './crawl.config';
+import { countDieuNodes, parseDocumentBody } from './document-node.parser';
 import {
   CONGBAO_FILE_HOST,
   CONGBAO_HOST,
@@ -77,10 +78,31 @@ async function normalizeDocxPathSeparators(buffer: Buffer): Promise<Buffer> {
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
+/**
+ * Postgres can't store U+0000 in text or jsonb ("unsupported Unicode escape
+ * sequence"). Confirmed on 139/2018/NĐ-CP's congbao PDF: a NUL in a table's
+ * text layer failed the document insert outright (flagged-documents §32).
+ */
+function stripNul(text: string): string {
+  return text.split('\u0000').join('');
+}
+
 async function extractDocxText(buffer: Buffer): Promise<string> {
   const normalized = await normalizeDocxPathSeparators(buffer);
   const result = await mammoth.extractRawText({ buffer: normalized });
-  return result.value;
+  return stripNul(result.value);
+}
+
+/**
+ * A DOCX whose "Điều N." labels are Word auto-numbering loses them in
+ * mammoth's raw text: the heading line keeps only its title. Confirmed on
+ * 42/2026/NĐ-CP (Gate 3 rejected it with 0 Điều; flagged-documents §32).
+ * The check is Gate 3's own (a trial parse finding any Điều); a plain
+ * "Điều 1." search isn't enough, since that document's annexes carry
+ * template decisions with their own numbered Điều.
+ */
+export function docxTextHasDieuHeadings(text: string): boolean {
+  return countDieuNodes(parseDocumentBody(text)) > 0;
 }
 
 /**
@@ -96,7 +118,7 @@ async function extractPdfText(
   const parser = new PDFParse({ data: buffer });
   try {
     const result = await parser.getText();
-    const raw = result.pages.map((p) => p.text).join('\n');
+    const raw = stripNul(result.pages.map((p) => p.text).join('\n'));
     const normalized = normalizeLegalText(raw, 'congbao-pdf');
     return {
       text: normalized.text,
@@ -257,15 +279,22 @@ export class CongbaoClientService implements OnModuleDestroy {
       };
     }
 
-    const buffer = await this.downloadFile(preferred.href);
     if (docx) {
-      return {
-        fullText: await extractDocxText(buffer),
-        extractionMethod: 'docx',
-        textNormalization: null,
-      };
+      const text = await extractDocxText(await this.downloadFile(docx.href));
+      if (!pdf || docxTextHasDieuHeadings(text)) {
+        return {
+          fullText: text,
+          extractionMethod: 'docx',
+          textNormalization: null,
+        };
+      }
+      this.logger.warn(
+        `DOCX text parses to 0 Điều (auto-numbered headings?), using the PDF instead: ${docx.fileName}`,
+      );
     }
-    const extracted = await extractPdfText(buffer);
+    const extracted = await extractPdfText(
+      await this.downloadFile((pdf ?? preferred).href),
+    );
     return {
       fullText: extracted.text,
       extractionMethod: 'pdf',

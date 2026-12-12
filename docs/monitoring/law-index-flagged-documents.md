@@ -503,6 +503,31 @@ The extracted text is stored as `raw_source.originalText` (and congbao's `conten
 
 **Not fixed by this:** 211/2025/QH15's congbao PDF text has its own lines out of order (`Điều 1` / content / `Điều 2` / list / `Điều 2. Tổ chức…`), so it still parses to 2 Điều plus an annex. That is a text-extraction problem specific to that PDF's layout, not a parser one.
 
+### 32. Three congbao-path failures found by the 50-citation measurement: NUL in PDF text, auto-numbered DOCX headings, an unclosed quote in the source
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-12 (code); affected test-stack documents re-synced or rebuilt                                                                                                     |
+| **Found**         | 2026-12-12, the 50-citation congbao measurement run (test stack, citations spread over the 200-citation sample)                                                                       |
+| **Docs affected** | 139/2018/NĐ-CP (a), 42/2026/NĐ-CP (b), 14/2022/NĐ-CP and 14/2026/NĐ-CP (c)                                                                                                            |
+| **DB impact**     | (a) fell through to vanban and ended `metadata_only`; (b) skipped with nothing stored; (c) wrong `document_node` trees, Điều missing                                               |
+
+**(a) NUL character in congbao PDF text.** 139/2018/NĐ-CP's PDF text layer has a `\u0000` inside a table ("Công đoạn 5\n\u0000"). Postgres rejects it in `jsonb` (`unsupported Unicode escape sequence … \u0000 cannot be converted to text`), so the congbao insert failed. The cascade logged it as a source error and fell through to vanban.chinhphu.vn, where Stage B rejected a page for a seal over content.
+**Fix:** `congbao-client.service.ts` → `stripNul`, applied to both PDF and DOCX text before anything is stored (the stored `originalText` included).
+
+**(b) DOCX with auto-numbered Điều headings.** 42/2026/NĐ-CP's DOCX numbers its Điều with Word auto-numbering. `mammoth.extractRawText` drops list numbering, so every heading came out as its title only (" Sửa đổi, bổ sung Điều 9"), the text parsed to 0 Điều, and Gate 3 rejected the document. A Gate 3 reject is final for the cascade, so it never tried vanban. A plain "has `Điều 1.`" check is not enough: the same document's annexes hold template decisions with their own `Điều 1.`–`Điều 4.`.
+**Fix:** `docxTextHasDieuHeadings` (a trial parse with Gate 3's own `countDieuNodes > 0`). When the DOCX fails it and a PDF exists, the client logs a warning and extracts the PDF instead. All 6 DOCX documents already on the test stack still pass the check.
+
+**(c) Quoted amendment that never closes.** 14/2022/NĐ-CP amends another decree's Điều 120 with a quoted block that has no closing `”` in the published PDF itself (the block ends "…Điều 80 Nghị định này." and the next item starts). §12c's quote suppression then swallowed the rest of the document: Điều 2–6 of the citing decree ended up as text inside Điều 1 (1 `dieu` node instead of 6). The parser comment on §12c had anticipated this ("revisit if a real corpus example surfaces it").
+**Fix:** `document-node.parser.ts` → `isNextOuterDieuHeading`. While a quote is open, a line ends it only if all of these hold:
+- it is a heading for exactly the citing document's last Điều + 1, with no letter suffix and with heading text;
+- it has no quote mark of its own;
+- the line before it ends a sentence.
+
+Parsing the 114 `full` test-stack documents plus 34 live congbao texts with the old and new parser changed exactly 2 documents, both to the correct count: 14/2022/NĐ-CP (1 → 6 Điều) and 14/2026/NĐ-CP (128 → 139 Điều; its Điều 103–113 had been swallowed the same way).
+
+Regression tests: `congbao-client.service.spec.ts` (DOCX → PDF fallback; NUL stripped) and `document-node.parser.spec.ts` → "unclosed quote recovery (§32)" (the 14/2022 shape, quoted target text that is not the next outer Điều, a line that opens its own quote).
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through

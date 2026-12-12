@@ -1587,3 +1587,53 @@ describe('parseDocumentBody — can_cu (Căn cứ ban hành preamble, §6a refer
     });
   });
 });
+
+describe('parseDocumentBody — unclosed quote recovery (§32)', () => {
+  const dieuOrdinals = (fullText: string) =>
+    parseDocumentBody(fullText)
+      .filter((n) => n.nodeType === 'dieu')
+      .map((n) => n.ordinal);
+
+  it("recovers at the citing document's next Điều when a quoted amendment never closes (14/2022/NĐ-CP)", () => {
+    const text = [
+      'Điều 1. Sửa đổi, bổ sung một số điều của Nghị định số 15/2020/NĐ-CP',
+      '1. Sửa đổi, bổ sung Điều 120 như sau:',
+      '“Điều 120. Phân định thẩm quyền',
+      '1. Chủ tịch Ủy ban nhân dân các cấp có quyền xử phạt.',
+      'Điều 121. Thẩm quyền lập biên bản',
+      '2. Tổng cục trưởng có quyền xử phạt tại Điều 80 Nghị định này.',
+      'Điều 2. Hiệu lực thi hành',
+      'Nghị định này có hiệu lực từ ngày ký.',
+    ].join('\n');
+
+    expect(dieuOrdinals(text)).toEqual(['1', '2']);
+  });
+
+  it('keeps quoted target text suppressed when its Điều is not the next outer one', () => {
+    const text = [
+      'Điều 1. Sửa đổi, bổ sung một số điều của Nghị định số 15/2020/NĐ-CP',
+      '1. Sửa đổi, bổ sung Điều 3 như sau:',
+      '“Điều 3. Giải thích từ ngữ',
+      '1. Nội dung.',
+      'Điều 4. Áp dụng',
+      '1. Nội dung.”.',
+      'Điều 2. Hiệu lực thi hành',
+      'Nghị định này có hiệu lực từ ngày ký.',
+    ].join('\n');
+
+    expect(dieuOrdinals(text)).toEqual(['1', '2']);
+  });
+
+  it('does not end a quote at a line that itself opens a quote', () => {
+    const text = [
+      'Điều 1. Sửa đổi, bổ sung một số điều của Nghị định số 15/2020/NĐ-CP',
+      '1. Sửa đổi, bổ sung Điều 1 và Điều 2 như sau:',
+      '“Điều 1. Phạm vi điều chỉnh',
+      'Nội dung.',
+      '“Điều 2. Đối tượng áp dụng',
+      'Nội dung.”.',
+    ].join('\n');
+
+    expect(dieuOrdinals(text)).toEqual(['1']);
+  });
+});
