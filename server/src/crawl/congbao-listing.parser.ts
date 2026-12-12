@@ -6,14 +6,15 @@ import * as cheerio from 'cheerio';
 // extracted data. See docs/proposal/congbao-source-evaluation.md's
 // "Category listing (discovery)" section for the page shape this targets.
 //
-// FLAGGED, not silently assumed correct: the recon doc never captured raw
-// listing-page HTML (only textual patterns: `Ký hiệu: ...`, `[Ban hành:
-// DD/MM/YYYY]`, a `data-url` attribute, a `totalPageSodo` JS variable) — the
-// attribute-selector approach below is a best-effort first draft, chosen
-// specifically because it's robust to not knowing the exact wrapper markup.
-// Before relying on this in production, fetch 2-3 real category pages and
-// adjust selectors/regex against the real HTML, same rigor already applied
-// to congbao.parser.ts's document-detail extraction in Phase 2.
+// Two layouts are handled:
+// - Current (verified against live pages 2026-12-12): each item is a
+//   `div.item--vb` whose text holds `Ký hiệu: …` and `Ban hành: DD/MM/YYYY`;
+//   its document URL sits on a descendant's `data-url` (the share/copy-link
+//   buttons) and on `a[href*="/van-ban/"]` links. `data-url` elements' OWN
+//   text no longer contains the citation, which is what silently broke the
+//   first-draft parser below (law-index-flagged-documents.md §30).
+// - Legacy first draft: an element carrying `data-url` whose own text holds
+//   both labels. Kept as a fallback, used only when no `.item--vb` exists.
 
 export interface CongbaoListingItem {
   citation: string;
@@ -33,6 +34,30 @@ const TOTAL_PAGES_RE = /totalPageSodo\s*=\s*(\d+)/;
 const CITATION_LABEL_RE = /Ký hiệu:\s*(\S+)/i;
 const ISSUED_DATE_RE = /Ban hành:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i;
 
+const CONGBAO_ORIGIN = 'https://congbao.chinhphu.vn';
+
+function absoluteDocumentUrl(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  const path = href.split('#')[0];
+  return path.startsWith('http') ? path : `${CONGBAO_ORIGIN}${path}`;
+}
+
+function parseItemText(
+  rawText: string,
+  documentUrl: string | undefined,
+): CongbaoListingItem | null {
+  if (!documentUrl) return null;
+  const text = rawText.replace(/\s+/g, ' ').trim();
+  const citationMatch = text.match(CITATION_LABEL_RE);
+  const dateMatch = text.match(ISSUED_DATE_RE);
+  if (!citationMatch || !dateMatch) return null;
+  return {
+    citation: citationMatch[1].trim().normalize('NFC'),
+    issuedDateRaw: dateMatch[1],
+    documentUrl,
+  };
+}
+
 export function parseCongbaoListingPage(
   html: string,
 ): ParsedCongbaoListingPage {
@@ -41,19 +66,24 @@ export function parseCongbaoListingPage(
   const totalPageCount = totalMatch ? Number(totalMatch[1]) : 0;
 
   const items: CongbaoListingItem[] = [];
-  $('[data-url]').each((_, el) => {
-    const documentUrl = $(el).attr('data-url');
-    if (!documentUrl) return;
-    const text = $(el).text().replace(/\s+/g, ' ').trim();
-    const citationMatch = text.match(CITATION_LABEL_RE);
-    const dateMatch = text.match(ISSUED_DATE_RE);
-    if (!citationMatch || !dateMatch) return;
-    items.push({
-      citation: citationMatch[1].trim(),
-      issuedDateRaw: dateMatch[1],
-      documentUrl,
+  const containers = $('.item--vb');
+  if (containers.length > 0) {
+    containers.each((_, el) => {
+      const item = $(el);
+      const documentUrl =
+        item.find('[data-url]').first().attr('data-url') ??
+        absoluteDocumentUrl(
+          item.find('a[href*="/van-ban/"]').first().attr('href'),
+        );
+      const parsed = parseItemText(item.text(), documentUrl);
+      if (parsed) items.push(parsed);
     });
-  });
+  } else {
+    $('[data-url]').each((_, el) => {
+      const parsed = parseItemText($(el).text(), $(el).attr('data-url'));
+      if (parsed) items.push(parsed);
+    });
+  }
 
   return { totalPageCount, items };
 }

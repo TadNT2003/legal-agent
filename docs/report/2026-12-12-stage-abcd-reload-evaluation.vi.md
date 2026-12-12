@@ -121,6 +121,8 @@ Cùng 200 citation, nhưng corpus khác nhau: đợt 22/09 bắt đầu với 39
 
 **Ảnh hưởng:** khi congbao không hoạt động, văn bản nào cũng phải lấy từ vanban.chinhphu.vn, tức là đều phải OCR. Đây là nguyên nhân dẫn tới cả 94 văn bản `metadata_only` trong đợt này (62 do dấu đè, 32 file `.doc`/`.rtf`). Nó cũng có nghĩa là mọi văn bản congbao có đều bị đưa qua VLM thay vì lấy text trích xuất trực tiếp. Bao nhiêu văn bản như vậy thì chỉ biết được khi discovery chạy lại được.
 
+> **Cập nhật trong ngày:** lỗi đã được sửa sau khi viết báo cáo này, xem [flagged-documents §30](../monitoring/law-index-flagged-documents.md). Bản sửa xử lý luôn ba cách viết riêng của congbao phát hiện khi thử trên site thật. Kiểm tra trên site thật với 39/200 citation: tìm thấy 19/20 citation trước đây đã sync được, và 12/19 citation trước đây không tìm thấy. Mọi số liệu trong báo cáo này đều đo trước khi sửa.
+
 **Chưa sửa trong đợt này.** Đã ghi ở [flagged-documents §30](../monitoring/law-index-flagged-documents.md). Hướng sửa:
 - parse theo khối `.item--vb`, giữ layout cũ làm phương án dự phòng;
 - trong phạm vi một năm, tìm theo số hiệu hoặc ngày ban hành thay vì dừng ở bất kỳ trang nào cùng năm, hoặc quét hết các trang của năm đó khi không dùng được số hiệu;

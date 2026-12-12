@@ -418,7 +418,7 @@ Regression tests: `reference-extraction.parser.spec.ts` (salvage cases and per-c
 
 |                         |                                                                                                                                                                                       |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | ❌ Open — found 2026-12-12, not fixed                                                                                                                                              |
+| **Status**        | ⚠️ Partially resolved — code fixed 2026-12-12; the 200-citation sample has not been re-run through the pipeline with it yet                                                        |
 | **Found**         | 2026-12-12, writing [`../report/2026-12-12-stage-abcd-reload-evaluation.md`](../report/2026-12-12-stage-abcd-reload-evaluation.md) §6: all 181 synced documents came from vanban.chinhphu.vn |
 | **Docs affected** | Every citation since the site redesign (date unknown): 200/200 of the 2026-12-11 reload fell through congbao                                                                          |
 | **DB impact**     | Nothing wrong written. Every document goes through vanban.chinhphu.vn + Stage B OCR instead of congbao's deterministic text, so more `metadata_only` (seal rejections, `.doc`/`.rtf`) and more "not found" for UBTVQH instruments |
@@ -429,11 +429,28 @@ Regression tests: `reference-extraction.parser.spec.ts` (salvage cases and per-c
 1. `parseCongbaoListingPage` (`crawl/congbao-listing.parser.ts`) takes each item from a `[data-url]` element and expects that element's own text to contain `Ký hiệu:` and `Ban hành:`. The current listing HTML wraps each item in `div.item--vb` (with `data-id`). `data-url` now sits only on the item's share/copy-link buttons, whose text is "Chia sẻ văn bản" / "Copy link chi tiết", so every page parses to 0 items. `CongbaoDiscoveryService.resolveWithinCategory` then returns `null` after page 1. Verified on `nghi-dinh-l1`: 277 pages, 10 items each, 0 parsed.
 2. Even with items parsed, `resolveWithinCategory`'s binary search stops at the first probed page whose first item has the target **year**, then scans only `LINEAR_SCAN_WINDOW = 2` pages either side. At 10 items per page a year of Nghị định spans ~40 pages. With a patched parser in a probe, 6/6 sampled NĐ-CP/QĐ-TTg citations still missed, including 429/2026/NĐ-CP on page 1; only a Luật (small category) was found. `../proposal/congbao-source-evaluation.md` designed the search on the full issue date, which the implementation doesn't have.
 
-**Fix (to do):**
-- Parse `.item--vb` containers, keeping the old `[data-url]` layout as a fallback.
-- Within the target year, search by citation number or issue date instead of stopping at any page of that year, or scan every page of the year as a bounded fallback.
-- Add a fixture captured from the current HTML as a regression test.
-- Then re-run the 200-citation sample to measure congbao's contribution.
+**Fix (2026-12-12):**
+- `congbao-listing.parser.ts` reads `.item--vb` containers, keeping the old `[data-url]` layout as a fallback.
+- `CongbaoDiscoveryService` binary-searches on the target's (year, number) among listing items with the same citation suffix, falling back to issue-date years. A page with no comparable item probes up to 4 neighbours. Pages are cached per lookup.
+- Three more congbao spellings found while live-testing the fix are now matched:
+  - numbers without a leading zero (`4/2023/NĐ-CP` for `04/2023/NĐ-CP`);
+  - Pháp lệnh without `PL-` (`15/2011/UBTVQH12`);
+  - regulatory NQ UBTVQH listed year-less (`653/NQ-UBTVQH14` for `653/2019/UBTVQH14`), keyed by issue year.
+- Bare `{n}/{year}/UBTVQH{term}` citations now try `phap-lenh-l14`, then `nghi-quyet-l6`, instead of being unrecognized.
+- Regression tests: `congbao-listing.parser.spec.ts` (current layout, from a live item), `congbao-discovery.service.spec.ts` (page-1 target in a 40-page year, mixed-issuer category, congbao spellings, NQ-UBTVQH), `congbao-citation-type.util.spec.ts`. Verified that 4 of the new discovery tests fail on the old code.
+
+**Live check, 39 citations from the 200 sample**, run against congbao.chinhphu.vn with the compiled service:
+- 19/20 previously-synced citations resolve.
+- 12/19 previously not-found citations now resolve.
+- Cost: 9.7 GETs per lookup on average, 19 at most.
+
+The 8 still unresolved look genuinely absent from congbao:
+- 2001/2010 citations, which predate congbao's archive (it starts around late 2010);
+- 16/2021/QĐ-TTg: neighbours 15 and 17 are listed, 16 isn't;
+- 75/2019/QH14: neither its Luật nor its Nghị quyết neighbourhood lists it;
+- 04/2023/UBTVQH and 120/2026/UBTVQH15.
+
+**Still to do:** re-run the 200-citation sample to measure congbao's contribution end to end.
 
 **Also note when probing by hand from Git Bash:** pass citations through a file, not argv. "NĐ" in argv is mangled (see CLAUDE.md) and makes every NĐ-CP citation look not-found, which nearly masked defect 2 during diagnosis.
 

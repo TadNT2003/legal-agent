@@ -5,26 +5,42 @@ import {
   type ParsedCongbaoListingPage,
 } from './congbao-listing.parser';
 import {
+  type CitationKey,
+  citationsMatch,
   extractCitationYear,
+  parseCitationKey,
+  parseListingCitationKey,
   resolveCongbaoTypeCandidates,
 } from './congbao-citation-type.util';
 import { parseVbplDate } from './vbpl.parser';
 
-// Recon doc validated a fixed +/-2-page confirm window against exactly one
-// worked example (58/2014/NĐ-CP, converged to page 211 of 265). A very
-// high-volume category/year could in theory spill past it — starting with
-// this simple fixed window rather than a more expensive adaptive-expansion
-// version, per that doc's own "not yet validated at scale" caveat. Widen
-// only if testing against a real high-volume year actually shows a miss.
+// Pages either side of the converged page that are scanned for the exact
+// citation: numbering is only roughly date-ordered (e.g. 424 listed before
+// 426 on the same day), and same-day volume can spill across a page boundary.
 const LINEAR_SCAN_WINDOW = 2;
+
+// How many neighbours of an undecidable page (target year, but no item to
+// compare numbers with — common in mixed-issuer categories like
+// quyet-dinh-l2) are probed before giving up and converging there.
+const UNDECIDED_NEIGHBOUR_PROBES = 4;
+
+/**
+ * Where the target lies relative to one listing page. Pages run newest ->
+ * oldest, so `older` means a higher page number.
+ */
+type PageDirection = 'newer' | 'older' | 'here' | 'undecided';
 
 /**
  * Resolves a bare citation to a congbao.chinhphu.vn document URL via binary
- * search over date-sorted category-listing pages — the discovery mechanism
- * docs/proposal/congbao-source-evaluation.md validated live (a 2014
- * citation resolved among 265 pages via 8 binary-search requests + 1
- * confirm, 9 plain HTTP GETs total, no browser). The congbao leg of
+ * search over date-sorted category-listing pages
+ * (docs/proposal/congbao-source-evaluation.md). The congbao leg of
  * DocumentSyncCascadeService.syncByCitation.
+ *
+ * The search orders pages by the target's (year, number) among items of the
+ * same citation suffix, not by year alone. A year-only search stops on any
+ * page of the target year — at 10 items per page a year of Nghị định spans
+ * ~40 pages — and its ±2-page confirm window then missed most documents
+ * (law-index-flagged-documents.md §30).
  */
 @Injectable()
 export class CongbaoDiscoveryService {
@@ -58,20 +74,67 @@ export class CongbaoDiscoveryService {
     return null;
   }
 
-  private async fetchPage(
-    typeSlug: string,
-    page: number,
-    page1Cache: ParsedCongbaoListingPage,
-  ): Promise<ParsedCongbaoListingPage> {
-    if (page === 1) return page1Cache;
-    return parseCongbaoListingPage(
-      await this.listingClient.fetchCategoryPage(typeSlug, page),
-    );
-  }
-
   private itemYear(item: { issuedDateRaw: string }): number | null {
     const iso = parseVbplDate(item.issuedDateRaw);
     return iso ? Number(iso.slice(0, 4)) : null;
+  }
+
+  /**
+   * Compares the target against one page. Prefers (year, number) of items
+   * with the target's own `{number}/{year}/{suffix}` shape and suffix —
+   * a category can mix issuers (QĐ-TTg, QĐ-BTC, …) and year-less
+   * individual decisions, each on its own number sequence, so only
+   * same-suffix items are comparable. Falls back to the items' issue-date
+   * years. A target with no key (a year-less citation, searched by
+   * issuingYear) converges on any page of its year, as before.
+   */
+  private direction(
+    page: ParsedCongbaoListingPage,
+    targetKey: CitationKey | null,
+    targetYear: number,
+  ): PageDirection {
+    if (targetKey) {
+      const target = targetKey.year * 1_000_000 + targetKey.number;
+      const keys = page.items
+        .map((item) =>
+          parseListingCitationKey(item.citation, this.itemYear(item)),
+        )
+        .filter(
+          (key): key is CitationKey =>
+            key !== null && key.suffix === targetKey.suffix,
+        )
+        .map((key) => key.year * 1_000_000 + key.number);
+      if (keys.length > 0) {
+        if (Math.min(...keys) > target) return 'older';
+        if (Math.max(...keys) < target) return 'newer';
+        return 'here';
+      }
+    }
+
+    const years = page.items
+      .map((item) => this.itemYear(item))
+      .filter((year): year is number => year !== null);
+    if (years.length === 0) return 'undecided';
+    if (Math.min(...years) > targetYear) return 'older';
+    if (Math.max(...years) < targetYear) return 'newer';
+    return targetKey ? 'undecided' : 'here';
+  }
+
+  /** Exact-document confirm for the final scan, tolerant of congbao's spellings. */
+  private isTarget(
+    item: ParsedCongbaoListingPage['items'][number],
+    citation: string,
+    targetKey: CitationKey | null,
+  ): boolean {
+    if (citationsMatch(item.citation, citation)) return true;
+    const itemKey = parseListingCitationKey(item.citation, this.itemYear(item));
+    return (
+      targetKey !== null &&
+      itemKey !== null &&
+      itemKey.number === targetKey.number &&
+      itemKey.year === targetKey.year &&
+      itemKey.suffix === targetKey.suffix
+    );
   }
 
   private async resolveWithinCategory(
@@ -79,51 +142,65 @@ export class CongbaoDiscoveryService {
     typeSlug: string,
     targetYear: number,
   ): Promise<string | null> {
-    const page1 = parseCongbaoListingPage(
-      await this.listingClient.fetchCategoryPage(typeSlug, 1),
-    );
+    const pages = new Map<number, ParsedCongbaoListingPage>();
+    const fetchPage = async (n: number): Promise<ParsedCongbaoListingPage> => {
+      let page = pages.get(n);
+      if (!page) {
+        page = parseCongbaoListingPage(
+          await this.listingClient.fetchCategoryPage(typeSlug, n),
+        );
+        pages.set(n, page);
+      }
+      return page;
+    };
+
+    const page1 = await fetchPage(1);
     const totalPages = page1.totalPageCount;
     if (totalPages <= 0 || page1.items.length === 0) return null;
 
-    // Pages are sorted strictly newest -> oldest (page 1 newest). Binary
-    // search on each probed page's FIRST item's year against targetYear.
+    const targetKey = parseCitationKey(citation);
+
+    // Binary search, newest (page 1) -> oldest. An undecided page probes its
+    // nearest neighbours inside [lo, hi] and steers by the first decided one.
     let lo = 1;
     let hi = totalPages;
-    let convergedPage = totalPages;
-    while (lo <= hi) {
+    let converged: number | null = null;
+    while (lo <= hi && converged === null) {
       const mid = Math.floor((lo + hi) / 2);
-      const page = await this.fetchPage(typeSlug, mid, page1);
-      const pageYear = page.items.length ? this.itemYear(page.items[0]) : null;
-      if (pageYear === null) {
-        hi = mid - 1;
-        continue;
+      let decidedPage = mid;
+      let direction = this.direction(
+        await fetchPage(mid),
+        targetKey,
+        targetYear,
+      );
+      for (
+        let step = 1;
+        direction === 'undecided' && step <= UNDECIDED_NEIGHBOUR_PROBES;
+        step++
+      ) {
+        const neighbour = mid + (step % 2 === 1 ? 1 : -1) * Math.ceil(step / 2);
+        if (neighbour < lo || neighbour > hi) continue;
+        decidedPage = neighbour;
+        direction = this.direction(
+          await fetchPage(neighbour),
+          targetKey,
+          targetYear,
+        );
       }
-      if (pageYear === targetYear) {
-        convergedPage = mid;
-        break;
-      }
-      if (pageYear > targetYear) {
-        // Page still newer than target -> target is further toward higher
-        // (older) page numbers.
-        lo = mid + 1;
-        convergedPage = mid;
-      } else {
-        // Page already older than target -> target is toward lower (newer)
-        // page numbers.
-        hi = mid - 1;
-        convergedPage = mid;
-      }
+
+      if (direction === 'undecided') converged = mid;
+      else if (direction === 'here') converged = decidedPage;
+      else if (direction === 'older') lo = decidedPage + 1;
+      else hi = decidedPage - 1;
     }
 
-    // Linear-scan +/-2 pages for the exact citation string, reading its
-    // data-url — same-day publication volume can spill across a page
-    // boundary (per the recon doc), so the confirm step isn't a single-page
-    // check even after convergence.
-    const from = Math.max(1, convergedPage - LINEAR_SCAN_WINDOW);
-    const to = Math.min(totalPages, convergedPage + LINEAR_SCAN_WINDOW);
+    // Without a 'here', the target (if listed) sits at the lo/hi crossing.
+    const from = Math.max(1, (converged ?? hi) - LINEAR_SCAN_WINDOW);
+    const to = Math.min(totalPages, (converged ?? lo) + LINEAR_SCAN_WINDOW);
     for (let p = from; p <= to; p++) {
-      const page = await this.fetchPage(typeSlug, p, page1);
-      const hit = page.items.find((item) => item.citation === citation);
+      const hit = (await fetchPage(p)).items.find((item) =>
+        this.isTarget(item, citation, targetKey),
+      );
       if (hit) return hit.documentUrl;
     }
     return null;

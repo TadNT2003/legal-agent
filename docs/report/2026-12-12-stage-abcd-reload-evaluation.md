@@ -121,6 +121,8 @@ Same 200 citations. The corpora differ: 22/09 started from 399 existing document
 
 **Impact:** with congbao dead, every document goes to vanban.chinhphu.vn and therefore through OCR. That is the cause of all 94 `metadata_only` outcomes in this run (62 seal, 32 `.doc`/`.rtf`). It also means every synced document that congbao does carry was sent to the VLM instead of getting deterministic text. How many that is will be known once discovery works.
 
+> **Update, same day:** fixed after this report was written; see [flagged-documents §30](../monitoring/law-index-flagged-documents.md). The fix also handles three congbao spellings found while live-testing it. A live check on 39 of the 200 citations resolved 19/20 previously-synced and 12/19 previously not-found citations. The numbers in this report are from before the fix.
+
 **Not fixed in this run.** Logged as [flagged-documents §30](../monitoring/law-index-flagged-documents.md). Fix outline:
 - parse `.item--vb` containers, keeping the old layout as a fallback;
 - search within the year by citation number or issue date rather than stopping at any page of the year, or scan all pages of the year when the number can't be used;
