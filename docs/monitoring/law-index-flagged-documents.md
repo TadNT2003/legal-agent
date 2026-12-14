@@ -557,7 +557,7 @@ Regression tests: `document-processor-handoff-queue.service.spec.ts` → "takes 
 
 |                         |                                                                                                                                                                                       |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | ✅ Resolved 2026-12-14 (code)                                                                                                                                                         |
+| **Status**        | ✅ Resolved 2026-12-14 (code); test-stack documents rebuilt or re-synced the same day                                                                                                 |
 | **Found**         | 2026-12-14, the 200-citation congbao re-run (test stack): 7 citations rejected at Gate 3 with "cấu trúc lạ: 0 Điều"                                                                  |
 | **Docs affected** | Rejected (nothing stored): 34/2016, 79/2014, 47/2011, 05/2016, 57/2014, 19/2016/QĐ-TTg, and 105/2023/QH15 (a different cause, see below). Wrong trees: 38 stored congbao documents |
 | **DB impact**     | 7 documents lost; 38 documents with a wrong `document_node` tree, in 3 of them most Điều missing (73/2019/NĐ-CP 3 of 64, 152/2026/NĐ-CP 30 of 116, 58/2012/NĐ-CP 46 of 94)         |
@@ -573,6 +573,8 @@ Regression tests: `document-processor-handoff-queue.service.spec.ts` → "takes 
 **105/2023/QH15 is a different case.** Its congbao PDF has almost no text layer (38 characters: just the signer's name, so effectively a scan), and the other attachment is a `.doc`. Gate 3 rejected it, and a Gate 3 reject used to be final for the cascade. **Fix:** `DocumentSyncCascadeService` now still tries vanban.chinhphu.vn after congbao's text is rejected at Gate 3 (`SyncCongbaoDocumentResult.rejectedAtGate3`), since vanban's copy goes through Stage B OCR. If vanban misses too, congbao's reject is returned as before. Gate 3 rejects from vbpl.vn and vanban are still final.
 
 **Related, not fixed:** in 19/2016/QĐ-TTg the attached Quy chế is dropped even after the fix: congbao's PDF puts the annex's letterhead and Quốc hiệu on one line ("THỦ TƯỚNG CHÍNH PHỦ \tCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), so `ANNEX_RESTART_PATTERN` (whole-line) never re-opens after the signature. 4 of the 166 stored congbao documents carry such a merged line.
+
+**Applied to the test stack** (Stage C on `SDS-AI/softdream`, same as the rest of the 200-citation run): `POST /sync/nodes/rebuild` on all 38 documents (38/38 `synced`, 1,247 references re-extracted), and the 7 citations re-synced: the 6 QĐ-TTg now come from congbao as `full` (3–6 Điều each); 105/2023/QH15 fell through to vanban as intended, where Stage B rejected page 20 for a seal over content, so it is stored `metadata_only`. No `phan` node with a single-letter fake ordinal (V/C/L/M/D) is left. The D1 heal afterwards healed 0.
 
 Regression tests: `document-node.parser.spec.ts` → "headings end at a Unicode word boundary (§34)"; `document-sync-cascade.service.spec.ts` → "still tries vanban.chinhphu.vn when congbao's text is rejected at Gate 3" and "returns congbao's Gate 3 reject, not not_found, when vanban.chinhphu.vn misses too"; `congbao-crawl.service.spec.ts` (Gate 3 test asserts `rejectedAtGate3`).
 
