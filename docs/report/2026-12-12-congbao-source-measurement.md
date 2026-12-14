@@ -41,7 +41,7 @@ Branch `feat/stage-d-reference-healing`, on top of the reload evaluation's code:
 | `00ae91b` | congbao PDFs keep their extracted text as `raw_source.originalText`; `POST /sync/text/renormalize` re-applies the current rules without re-scraping |
 | `ccd96c5` | the three §32 fixes from this run (§6) |
 
-Environment: the `test-legal-agent` stack (server on port 3001). Stage C used the self-hosted `qwen4-35b-a3b-compact` model; the baseline documents were extracted with the earlier Bifrost model. Stage B (needed only for vanban fallbacks) still used `SDS-AI/softdream`. vbpl.vn stayed WAF-blocked, so every citation first spent ~30 s waiting for its timeout.
+Environment: the `test-legal-agent` stack (server on port 3001). Stage C used the self-hosted `qwen4-35b-a3b-compact` model; the baseline documents were extracted with the earlier Bifrost model (`SDS-AI/softdream`). **Correction (2026-12-14):** the four documents re-synced or rebuilt after the §32 fixes (139/2018/NĐ-CP, 42/2026/NĐ-CP, 14/2022/NĐ-CP, 14/2026/NĐ-CP) ran Stage C on `SDS-AI/softdream`, not on the local model. The server container recreated to deploy those fixes picked up the root `.env`, which had been switched back to Bifrost during chunk A. Stage B (needed only for vanban fallbacks) still used `SDS-AI/softdream`. vbpl.vn stayed WAF-blocked, so every citation first spent ~30 s waiting for its timeout.
 
 ---
 

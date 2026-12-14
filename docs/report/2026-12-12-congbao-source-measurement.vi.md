@@ -41,7 +41,7 @@ Branch `feat/stage-d-reference-healing`, chồng lên code của đợt đánh g
 | `00ae91b` | PDF congbao lưu kèm text gốc vào `raw_source.originalText`; `POST /sync/text/renormalize` áp dụng lại quy tắc mới mà không cần cào lại |
 | `ccd96c5` | ba bản sửa §32 trong lượt chạy này (§6) |
 
-Môi trường: stack `test-legal-agent` (server cổng 3001). Stage C dùng model tự host `qwen4-35b-a3b-compact`; các văn bản mốc so sánh được trích xuất bằng model Bifrost trước đó. Stage B (chỉ cần khi rơi xuống vanban) vẫn dùng `SDS-AI/softdream`. vbpl.vn vẫn bị WAF chặn, nên citation nào cũng mất khoảng 30 giây chờ timeout trước.
+Môi trường: stack `test-legal-agent` (server cổng 3001). Stage C dùng model tự host `qwen4-35b-a3b-compact`; các văn bản mốc so sánh được trích xuất bằng model Bifrost trước đó (`SDS-AI/softdream`). **Đính chính (14/12/2026):** bốn văn bản được sync lại hoặc rebuild sau khi sửa lỗi §32 (139/2018/NĐ-CP, 42/2026/NĐ-CP, 14/2022/NĐ-CP, 14/2026/NĐ-CP) chạy Stage C bằng `SDS-AI/softdream`, không phải model local. Container server được tạo lại để deploy bản sửa đã đọc `.env` gốc, mà file này đã được đổi về Bifrost trong lúc chạy chunk A. Stage B (chỉ cần khi rơi xuống vanban) vẫn dùng `SDS-AI/softdream`. vbpl.vn vẫn bị WAF chặn, nên citation nào cũng mất khoảng 30 giây chờ timeout trước.
 
 ---
 
