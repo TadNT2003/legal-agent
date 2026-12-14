@@ -219,13 +219,13 @@ services:
       - DOCUMENT_PROCESSOR_BASE_URL=http://document-processor:8000
       - DOCUMENT_PROCESSOR_TIMEOUT_MS=10800000
       - DOCUMENT_PROCESSOR_TEMP_DIR=/temp
-      # Stage C reference extraction (docs/plan/reference-extraction-plan.vi.md)
-      # — same Bifrost gateway document-processor's own VLM_* vars above point
-      # at, reused under separate env var names by design (see
-      # server/src/config/env.validation.ts's comment).
-      - REFERENCE_EXTRACTION_LLM_BASE_URL=${DOCUMENT_PROCESSOR_VLM_BASE_URL}
-      - REFERENCE_EXTRACTION_LLM_API_KEY=${DOCUMENT_PROCESSOR_VLM_API_KEY}
-      - REFERENCE_EXTRACTION_LLM_MODEL=${DOCUMENT_PROCESSOR_VLM_MODEL}
+      # Stage C reference extraction (docs/plan/reference-extraction-plan.vi.md).
+      # Set REFERENCE_EXTRACTION_LLM_* in the root .env to give Stage C its own
+      # model; each unset one falls back to document-processor's VLM_* value.
+      # server/.env is not read here (.dockerignore'd, no env_file).
+      - REFERENCE_EXTRACTION_LLM_BASE_URL=${REFERENCE_EXTRACTION_LLM_BASE_URL:-${DOCUMENT_PROCESSOR_VLM_BASE_URL}}
+      - REFERENCE_EXTRACTION_LLM_API_KEY=${REFERENCE_EXTRACTION_LLM_API_KEY:-${DOCUMENT_PROCESSOR_VLM_API_KEY}}
+      - REFERENCE_EXTRACTION_LLM_MODEL=${REFERENCE_EXTRACTION_LLM_MODEL:-${DOCUMENT_PROCESSOR_VLM_MODEL}}
     volumes:
       - ./test-data/laws:/laws
       - ./test-data/log:/log

@@ -63,7 +63,7 @@ docker compose ps          # all services should be `healthy` within ~60s
 
 `docker-compose.yml` runs postgres, opensearch (+dashboards), chromadb, neo4j, redis, document-processor, and server. `docker-compose.test.yml` is a parallel **`test-legal-agent`** stack (own network/volumes) — the one every Stage A/B/C evaluation in `docs/report/` ran against, so its corpus numbers are not the main stack's.
 
-Server config: copy `server/.env.example` to `server/.env` (separate from the root `.env` used by docker-compose). `server/src/config/env.validation.ts` is the authoritative list of env vars and the app fails fast on startup if a required one is missing — note this now includes `REFERENCE_EXTRACTION_LLM_BASE_URL`/`_API_KEY`/`_MODEL` (Stage C) as **required**, plus `DOCUMENT_PROCESSOR_*` (Stage B) settings.
+Server config: copy `server/.env.example` to `server/.env` (separate from the root `.env` used by docker-compose). `server/src/config/env.validation.ts` is the authoritative list of env vars and the app fails fast on startup if a required one is missing — note this now includes `REFERENCE_EXTRACTION_LLM_BASE_URL`/`_API_KEY`/`_MODEL` (Stage C) as **required**, plus `DOCUMENT_PROCESSOR_*` (Stage B) settings. **Under docker compose `server/.env` is not read at all** (it is `.dockerignore`'d and there is no `env_file`): the container gets every var from the compose `environment:` block, and Stage C's `REFERENCE_EXTRACTION_LLM_*` come from the root `.env`, each falling back to `DOCUMENT_PROCESSOR_VLM_*` when unset. So with only the `DOCUMENT_PROCESSOR_VLM_*` set, Stage B and Stage C run on the same model.
 
 Swagger/OpenAPI UI is served at `/api` once the server is running.
 
