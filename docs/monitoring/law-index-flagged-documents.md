@@ -530,6 +530,27 @@ Regression tests: `congbao-client.service.spec.ts` (DOCX → PDF fallback; NUL s
 
 ---
 
+### 33. A dead QueueEvents connection leaves every Stage B handoff waiting for the full timeout
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-14                                                                                                                                                                |
+| **Found**         | 2026-12-14, chunk 1 of the 200-citation congbao re-run (test stack)                                                                                                                   |
+| **Docs affected** | 69/2018/QH14 (the first citation in the run that needed Stage B)                                                                                                                      |
+| **DB impact**     | None stored; the crawl job sat at 6/20 for ~1.5 h until the server was recreated                                                                                                     |
+
+**Symptom.** The batch job stopped advancing at 6/20. The citation it was on, 69/2018/QH14, had fallen through to vanban.chinhphu.vn and gone to Stage B. document-processor finished it in 25 s (`job_terminal status: ok` at 01:47:50Z), and the handoff job `bull:document-processor-handoff:190` was `completed` with the full text as its return value, yet the crawl side never saw it.
+
+**Root cause.** `DocumentProcessorHandoffQueueService.extractText` waited only through `job.waitUntilFinished(queueEvents, timeoutMs)`. `QueueEvents` reads the queue's event stream over one long-lived blocking Redis connection, created once at server start. In `CLIENT LIST` the server had no `XREAD` connection left at all: the container had been up 41 h, and its worker connections showed an age dating from a reconnect at ~01:03Z, but the `QueueEvents` reader never came back. With no reader, every handoff wait runs to `DOCUMENT_PROCESSOR_TIMEOUT_MS` (3 h on the test stack), and per the Stage B note in CLAUDE.md that path drops the document to `metadata_only`. Every later Stage B document would have hung the same way.
+
+**Fix.** `extractText` now races the `QueueEvents` wait against `pollUntilFinished`, which re-reads the job every `statePollMs` (30 s): `completed` resolves with `job.returnvalue` and logs a warning that the event was missed; `failed` (BullMQ's state only after the last attempt) rejects with `failedReason`. The poll timer is cleared as soon as either side settles.
+
+**Recovery used.** Stopped the server, removed the hung crawl job (job 12) from `bull:law-index-crawl` so BullMQ would not re-run its first 6 citations through Stage C a second time, recreated the server with the fix, and resubmitted citations 6–19.
+
+Regression tests: `document-processor-handoff-queue.service.spec.ts` → "takes the result from the job state when the QueueEvents completion never arrives" and "keeps polling while the job is still active, and rejects once it is failed".
+
+---
+
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
 
 ### 27. vbpl.vn blocks outbound requests from some container/dev environments — real Playwright included — while congbao/vanban stay reachable
