@@ -1637,3 +1637,83 @@ describe('parseDocumentBody — unclosed quote recovery (§32)', () => {
     expect(dieuOrdinals(text)).toEqual(['1']);
   });
 });
+
+describe('parseDocumentBody — headings end at a Unicode word boundary (§34)', () => {
+  const rootTypes = (fullText: string) =>
+    parseDocumentBody(fullText).map((n) => `${n.nodeType}:${n.ordinal}`);
+
+  it('does not read congbao\'s "PHẦN VĂN BẢN QUY PHẠM PHÁP LUẬT" banner as Phần V (47/2011/QĐ-TTg)', () => {
+    const text = [
+      'PHẦN VĂN BẢN QUY PHẠM PHÁP LUẬT',
+      'THỦ TƯỚNG CHÍNH PHỦ',
+      'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+      'Số: 47/2011/QĐ-TTg Hà Nội, ngày 22 tháng 8 năm 2011',
+      'QUYẾT ĐỊNH',
+      'THỦ TƯỚNG CHÍNH PHỦ',
+      'Căn cứ Luật Tổ chức Chính phủ ngày 25 tháng 12 năm 2001;',
+      'QUYẾT ĐỊNH:',
+      'Điều 1. Phạm vi và đối tượng áp dụng',
+      'Quyết định này quy định chế độ phụ cấp ưu đãi theo nghề.',
+      'Điều 2. Hiệu lực thi hành',
+      'Quyết định này có hiệu lực từ ngày ký.',
+      'THỦ TƯỚNG',
+      'Nguyễn Tấn Dũng',
+    ].join('\n');
+
+    const tree = parseDocumentBody(text);
+    expect(countDieuNodes(tree)).toBe(2);
+    expect(rootTypes(text)).toEqual(['can_cu:0', 'dieu:1', 'dieu:2']);
+  });
+
+  it("keeps a Nghị định's Chương at the root under the same banner (161/2016/NĐ-CP)", () => {
+    const text = [
+      'PHẦN VĂN BẢN QUY PHẠM PHÁP LUẬT',
+      'CHÍNH PHỦ',
+      'Căn cứ Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015;',
+      'Chương I',
+      'QUY ĐỊNH CHUNG',
+      'Điều 1. Phạm vi điều chỉnh',
+      'Nghị định này quy định chế độ đặc thù.',
+    ].join('\n');
+
+    expect(rootTypes(text)).toEqual(['can_cu:0', 'chuong:1']);
+  });
+
+  it('does not read a prose line starting "phần vùng …" as Phần V (125/2015/NĐ-CP)', () => {
+    const text = [
+      'Điều 1. Phạm vi điều chỉnh',
+      'Nghị định này quy định việc quản lý hoạt động bay trong',
+      'phần vùng thông báo bay trên biển quốc tế do Việt Nam quản lý.',
+      'Điều 2. Đối tượng áp dụng',
+      'Nội dung.',
+    ].join('\n');
+
+    expect(rootTypes(text)).toEqual(['dieu:1', 'dieu:2']);
+  });
+
+  it('still reads real Phần/Chương/Mục/Phụ lục headings, numbered or not', () => {
+    const text = [
+      'Phần I',
+      'NHỮNG QUY ĐỊNH CHUNG',
+      'Chương II. QUY ĐỊNH CỤ THỂ',
+      'Mục 1. Quy định chung',
+      'Điều 1. Phạm vi điều chỉnh',
+      'Nội dung.',
+      'Phụ lục IV',
+      'MẪU BÁO CÁO',
+      'Phụ lục Văn bản mẫu',
+      'Nội dung phụ lục.',
+    ].join('\n');
+
+    const tree = parseDocumentBody(text);
+    expect(tree.map((n) => `${n.nodeType}:${n.ordinal}`)).toEqual([
+      'phan:1',
+      'phu_luc:4',
+      // An unnumbered annex takes the running annex count, not the "V" of
+      // "Văn" (which read as phu_luc:5 before §34).
+      'phu_luc:2',
+    ]);
+    expect(tree[0].children[0].nodeType).toBe('chuong');
+    expect(tree[0].children[0].children[0].nodeType).toBe('muc');
+  });
+});

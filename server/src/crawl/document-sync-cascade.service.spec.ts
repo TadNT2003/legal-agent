@@ -124,6 +124,68 @@ describe('DocumentSyncCascadeService', () => {
       expect(mockCongbaoCrawl.syncDocumentByCitation).not.toHaveBeenCalled();
     });
 
+    it("still tries vanban.chinhphu.vn when congbao's text is rejected at Gate 3 (105/2023/QH15)", async () => {
+      const rejected = {
+        documentId: null,
+        changed: false,
+        skippedReason: 'cấu trúc lạ: 0 Điều node',
+        hasFullText: false,
+        rejectedAtGate3: true,
+      };
+      mockVbplCrawl.syncDocumentByCitation.mockResolvedValue({ found: false });
+      mockCongbaoCrawl.syncDocumentByCitation.mockResolvedValue({
+        found: true,
+        result: rejected,
+      });
+      mockChinhPhuCrawl.syncDocumentByCitation.mockResolvedValue({
+        found: true,
+        result: { documentId: 'doc-3', changed: true, hasFullText: true },
+      });
+
+      const result = await service.syncByCitation({
+        citation: '105/2023/QH15',
+      });
+
+      expect(result).toEqual({
+        source: 'vanban.chinhphu.vn',
+        result: { documentId: 'doc-3', changed: true, hasFullText: true },
+      });
+      expect(mockPipelineLog.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'congbao.chinhphu.vn',
+          outcome: 'fallback_triggered',
+          reason: expect.stringContaining('rejected at Gate 3'),
+        }),
+      );
+    });
+
+    it("returns congbao's Gate 3 reject, not not_found, when vanban.chinhphu.vn misses too", async () => {
+      const rejected = {
+        documentId: null,
+        changed: false,
+        skippedReason: 'cấu trúc lạ: 0 Điều node',
+        hasFullText: false,
+        rejectedAtGate3: true,
+      };
+      mockVbplCrawl.syncDocumentByCitation.mockResolvedValue({ found: false });
+      mockCongbaoCrawl.syncDocumentByCitation.mockResolvedValue({
+        found: true,
+        result: rejected,
+      });
+      mockChinhPhuCrawl.syncDocumentByCitation.mockResolvedValue({
+        found: false,
+      });
+
+      const result = await service.syncByCitation({
+        citation: '105/2023/QH15',
+      });
+
+      expect(result).toEqual({
+        source: 'congbao.chinhphu.vn',
+        result: rejected,
+      });
+    });
+
     it('returns terminal not_found with all 3 attempted sources when every source misses', async () => {
       mockVbplCrawl.syncDocumentByCitation.mockResolvedValue({ found: false });
       mockCongbaoCrawl.syncDocumentByCitation.mockResolvedValue({

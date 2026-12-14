@@ -182,6 +182,7 @@ describe('CongbaoCrawlService', () => {
     expect(result.skippedReason).toBe(
       'cấu trúc lạ: 0 Điều node found after parsing the document body',
     );
+    expect(result.rejectedAtGate3).toBe(true);
     expect(mockPipelineLog.log).toHaveBeenCalledTimes(1);
     expect(mockPipelineLog.log).toHaveBeenCalledWith(
       expect.objectContaining({

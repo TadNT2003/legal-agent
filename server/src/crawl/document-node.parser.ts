@@ -159,11 +159,18 @@ const DIEM_PATTERN = /^([a-zđ])\)\s*(.*)$/iu;
 function looksLikeTableFragment(line: string, khoanRemainder: string): boolean {
   return line.includes('\t') || /^[\d.,]+$/.test(khoanRemainder.trim());
 }
+// The ordinal ends at `(?![\p{L}\p{N}])`, not `\b` (see CAN_CU_PATTERN
+// below): JS's `\b` is ASCII-only, so it matched between the "V" and "Ă" of
+// congbao's PDF section banner "PHẦN VĂN BẢN QUY PHẠM PHÁP LUẬT", and every
+// such document became one fake "Phần V" holding the whole tree — or, for
+// a Quyết định, lost every Điều and was rejected at Gate 3
+// (flagged-documents §34). Same for prose like "phần vùng …" at a line start.
 const PHAN_CHUONG_PATTERN =
-  /^(Phần|Chương)\s+([IVXLCDM]+|\d+)\b[.:]?\s*(.*)$/iu;
-const MUC_PATTERN = /^(Mục)\s+(\d+)\b[.:]?\s*(.*)$/iu;
-const TIEU_MUC_PATTERN = /^(Tiểu\s+mục)\s+(\d+)\b[.:]?\s*(.*)$/iu;
-const PHU_LUC_PATTERN = /^(Phụ\s+lục)\s*([IVXLCDM]*)\b[.:]?\s*(.*)$/iu;
+  /^(Phần|Chương)\s+([IVXLCDM]+|\d+)(?![\p{L}\p{N}])[.:]?\s*(.*)$/iu;
+const MUC_PATTERN = /^(Mục)\s+(\d+)(?![\p{L}\p{N}])[.:]?\s*(.*)$/iu;
+const TIEU_MUC_PATTERN = /^(Tiểu\s+mục)\s+(\d+)(?![\p{L}\p{N}])[.:]?\s*(.*)$/iu;
+const PHU_LUC_PATTERN =
+  /^(Phụ\s+lục)\s*([IVXLCDM]*)(?![\p{L}\p{N}])[.:]?\s*(.*)$/iu;
 
 // The "Căn cứ ..." legal-basis preamble (Điều 62, Nghị định 78/2025/NĐ-CP)
 // that precedes the first Chương/Điều — see the `can_cu` handling in the

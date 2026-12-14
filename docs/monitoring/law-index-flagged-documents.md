@@ -549,6 +549,33 @@ Regression tests: `congbao-client.service.spec.ts` (DOCX → PDF fallback; NUL s
 
 Regression tests: `document-processor-handoff-queue.service.spec.ts` → "takes the result from the job state when the QueueEvents completion never arrives" and "keeps polling while the job is still active, and rejects once it is failed".
 
+**Still open: why the connection dies.** After the fix was deployed (03:40Z), the fallback still fired about 8 times over the rest of the 200-citation run (first at 04:44Z, job 203 for 67/2010/NĐ-CP), each time with the `XREAD` client gone from `CLIENT LIST` and no other connection reset. Every one was caught within 30 s, so no document was lost. Redis has `timeout 0` and `noeviction`, so it is not Redis closing idle clients; the cause is not diagnosed yet.
+
+---
+
+### 34. "PHẦN VĂN BẢN …" and prose like "phần mềm …" read as a Phần heading: ASCII `\b` after a roman numeral
+
+|                         |                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-14 (code)                                                                                                                                                         |
+| **Found**         | 2026-12-14, the 200-citation congbao re-run (test stack): 7 citations rejected at Gate 3 with "cấu trúc lạ: 0 Điều"                                                                  |
+| **Docs affected** | Rejected (nothing stored): 34/2016, 79/2014, 47/2011, 05/2016, 57/2014, 19/2016/QĐ-TTg, and 105/2023/QH15 (a different cause, see below). Wrong trees: 38 stored congbao documents |
+| **DB impact**     | 7 documents lost; 38 documents with a wrong `document_node` tree, in 3 of them most Điều missing (73/2019/NĐ-CP 3 of 64, 152/2026/NĐ-CP 30 of 116, 58/2012/NĐ-CP 46 of 94)         |
+
+**Root cause.** `PHAN_CHUONG_PATTERN` (and `PHU_LUC_PATTERN`) ended the ordinal with `\b`. JS's `\b` is ASCII-only, so it sees a word boundary between a roman-numeral letter and a following Vietnamese letter, and with the `i` flag lowercase letters count as roman numerals too. Two shapes in congbao's PDF text hit it:
+- congbao's section banner at the top of older PDFs, `PHẦN VĂN BẢN QUY PHẠM PHÁP LUẬT`, became "Phần V" with heading "ĂN BẢN …", so the whole document sat under a fake `phan5` node. For a Quyết định của Thủ tướng it also lost every Điều, because the letterhead "THỦ TƯỚNG CHÍNH PHỦ" then came after structural content and was read as the closing signature (the same mechanism as the 16/2013/QĐ-TTg letterhead case), and Gate 3 rejected it.
+- a printed line-wrap that leaves "phần" at the start of a line: "phần vùng …" (Phần V), "phần còn thiếu …" (Phần C = 100), "phần lãi …" (Phần L = 50), "phần dự toán …" (Phần D = 500), "phần mềm …" (Phần M = 1000), and the same with "phụ lục các …" (Phụ lục C). The fake Phần reparented everything after it, and where a real Chương/Điều ordinal then looked like a restart, the rest of the document folded into one generic annex.
+
+`CAN_CU_PATTERN` had already documented the same `\b` pitfall.
+
+**Fix.** `document-node.parser.ts`: the ordinal in `PHAN_CHUONG_PATTERN`, `MUC_PATTERN`, `TIEU_MUC_PATTERN` and `PHU_LUC_PATTERN` now ends at `(?![\p{L}\p{N}])`. Parsing the 169 `full` test-stack documents with the old and the new parser changed 38 documents, all congbao PDFs, and in every one the first differing node was checked to be a fake Phần/Phụ lục (24 from the banner, 14 from line-start prose) (the 3 large ones recover their missing Điều). The 6 rejected QĐ-TTg texts now parse to 3–6 Điều each.
+
+**105/2023/QH15 is a different case.** Its congbao PDF has almost no text layer (38 characters: just the signer's name, so effectively a scan), and the other attachment is a `.doc`. Gate 3 rejected it, and a Gate 3 reject used to be final for the cascade. **Fix:** `DocumentSyncCascadeService` now still tries vanban.chinhphu.vn after congbao's text is rejected at Gate 3 (`SyncCongbaoDocumentResult.rejectedAtGate3`), since vanban's copy goes through Stage B OCR. If vanban misses too, congbao's reject is returned as before. Gate 3 rejects from vbpl.vn and vanban are still final.
+
+**Related, not fixed:** in 19/2016/QĐ-TTg the attached Quy chế is dropped even after the fix: congbao's PDF puts the annex's letterhead and Quốc hiệu on one line ("THỦ TƯỚNG CHÍNH PHỦ \tCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), so `ANNEX_RESTART_PATTERN` (whole-line) never re-opens after the signature. 4 of the 166 stored congbao documents carry such a merged line.
+
+Regression tests: `document-node.parser.spec.ts` → "headings end at a Unicode word boundary (§34)"; `document-sync-cascade.service.spec.ts` → "still tries vanban.chinhphu.vn when congbao's text is rejected at Gate 3" and "returns congbao's Gate 3 reject, not not_found, when vanban.chinhphu.vn misses too"; `congbao-crawl.service.spec.ts` (Gate 3 test asserts `rejectedAtGate3`).
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through

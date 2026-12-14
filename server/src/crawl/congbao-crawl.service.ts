@@ -18,6 +18,13 @@ export interface SyncCongbaoDocumentResult {
   hasFullText: boolean;
   /** See crawl.service.ts's SyncDocumentResult for what this gates. */
   nodeSyncOutcome?: 'synced' | 'empty';
+  /**
+   * Set when Gate 3 rejected congbao's text. The cascade then still tries
+   * vanban.chinhphu.vn: congbao's text is the PDF's own text layer, which a
+   * scanned PDF doesn't really have (105/2023/QH15: 38 characters, just the
+   * signature), while vanban's copy goes through Stage B OCR.
+   */
+  rejectedAtGate3?: true;
 }
 
 /**
@@ -138,6 +145,7 @@ export class CongbaoCrawlService {
           changed: false,
           skippedReason: err.reason,
           hasFullText: false,
+          rejectedAtGate3: true,
         };
       }
       throw err;

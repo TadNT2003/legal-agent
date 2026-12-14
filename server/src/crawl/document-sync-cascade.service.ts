@@ -60,7 +60,9 @@ function errMsg(err: unknown): string {
  * itself succeeded cleanly — a hitting source's own result (including its
  * `skippedReason`, e.g. a Gate-3 reject or content-collision skip) is
  * returned as-is, never treated as a reason to keep falling through to the
- * next source.
+ * next source. The one exception is a Gate-3 reject of congbao's text (see
+ * SyncCongbaoDocumentResult.rejectedAtGate3): vanban.chinhphu.vn is still
+ * tried, and congbao's reject is returned only if vanban misses too.
  *
  * A source that *throws* (a real outage, not a clean miss) is caught,
  * logged, and treated as a fall-through — so a terminal "not_found" only
@@ -118,16 +120,27 @@ export class DocumentSyncCascadeService {
       await this.logError('vbpl.vn', input.citation, err, errors, runId);
     }
 
+    let congbaoRejected: SyncCongbaoDocumentResult | null = null;
     try {
       const congbao = await this.congbaoCrawl.syncDocumentByCitation(
         input,
         force,
         runId,
       );
-      if (congbao.found) {
+      if (congbao.found && !congbao.result.rejectedAtGate3) {
         return { source: 'congbao.chinhphu.vn', result: congbao.result };
       }
-      await this.logFallback('congbao.chinhphu.vn', input.citation, runId);
+      if (congbao.found) {
+        congbaoRejected = congbao.result;
+        await this.logFallback(
+          'congbao.chinhphu.vn',
+          input.citation,
+          runId,
+          `congbao.chinhphu.vn's text was rejected at Gate 3 (${congbao.result.skippedReason}) — trying the next source`,
+        );
+      } else {
+        await this.logFallback('congbao.chinhphu.vn', input.citation, runId);
+      }
     } catch (err) {
       await this.logError(
         'congbao.chinhphu.vn',
@@ -158,6 +171,10 @@ export class DocumentSyncCascadeService {
       );
     }
 
+    if (congbaoRejected) {
+      return { source: 'congbao.chinhphu.vn', result: congbaoRejected };
+    }
+
     await this.pipelineLog.log({
       citation: input.citation,
       title: '',
@@ -181,6 +198,7 @@ export class DocumentSyncCascadeService {
     source: CascadeSource,
     citation: string,
     runId: string,
+    reason = `${source} did not find "${citation}" — falling through to the next source`,
   ): Promise<void> {
     await this.pipelineLog.log({
       citation,
@@ -188,7 +206,7 @@ export class DocumentSyncCascadeService {
       source,
       stage: 'gate0',
       outcome: 'fallback_triggered',
-      reason: `${source} did not find "${citation}" — falling through to the next source`,
+      reason,
       runId,
     });
   }
