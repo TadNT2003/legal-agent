@@ -1,10 +1,12 @@
 const mockAdd = jest.fn();
+const mockGetJob = jest.fn();
 const mockQueueClose = jest.fn().mockResolvedValue(undefined);
 const mockQueueEventsClose = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('bullmq', () => ({
   Queue: jest.fn().mockImplementation(() => ({
     add: mockAdd,
+    getJob: mockGetJob,
     close: mockQueueClose,
   })),
   QueueEvents: jest.fn().mockImplementation(() => ({
@@ -97,6 +99,49 @@ describe('DocumentProcessorHandoffQueueService', () => {
         localFilePaths: [],
       }),
     ).rejects.toThrow('document-processor unreachable');
+  });
+
+  it('takes the result from the job state when the QueueEvents completion never arrives', async () => {
+    service.statePollMs = 5;
+    const extractedResult = { fullText: 'Điều 1. ...', status: 'ok' };
+    const waitUntilFinished = jest.fn(() => new Promise(() => undefined));
+    mockAdd.mockResolvedValue({ id: 'job-3', waitUntilFinished });
+    mockGetJob.mockResolvedValue({
+      getState: jest.fn().mockResolvedValue('completed'),
+      returnvalue: extractedResult,
+    });
+
+    const result = await service.extractText({
+      citation: '69/2018/QH14',
+      title: 'Nghị quyết Test',
+      sourceUrl: 'https://vanban.chinhphu.vn/doc/1',
+      localFilePaths: ['/tmp/a.pdf'],
+    });
+
+    expect(result).toEqual(extractedResult);
+    expect(mockGetJob).toHaveBeenCalledWith('job-3');
+  });
+
+  it('keeps polling while the job is still active, and rejects once it is failed', async () => {
+    service.statePollMs = 5;
+    const waitUntilFinished = jest.fn(() => new Promise(() => undefined));
+    mockAdd.mockResolvedValue({ id: 'job-4', waitUntilFinished });
+    const getState = jest
+      .fn()
+      .mockResolvedValueOnce('active')
+      .mockResolvedValueOnce('delayed')
+      .mockResolvedValue('failed');
+    mockGetJob.mockResolvedValue({ getState, failedReason: 'VLM timeout' });
+
+    await expect(
+      service.extractText({
+        citation: '01/2025/QH15',
+        title: 'Luật Test',
+        sourceUrl: 'https://vbpl.vn/doc/1',
+        localFilePaths: [],
+      }),
+    ).rejects.toThrow('VLM timeout');
+    expect(getState).toHaveBeenCalledTimes(3);
   });
 
   it('closes both the queue and queue events on module destroy', async () => {
