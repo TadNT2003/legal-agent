@@ -223,13 +223,15 @@ Check `README.md` and `docs/schema/database-design.md` before building against t
 
 ### Where evaluation stands
 
-`docs/report/` holds dated, bilingual evaluation reports. Start with `2026-09-19-stage-abc-pipeline-overview.md`, then `2026-09-22-stage-abc-integration-evaluation.md`, then `2026-12-12-stage-abcd-reload-evaluation.md`, then `2026-12-12-congbao-source-measurement.md`.
+`docs/report/` holds dated, bilingual evaluation reports. Start with `2026-09-19-stage-abc-pipeline-overview.md`, then `2026-09-22-stage-abc-integration-evaluation.md`, then `2026-12-12-stage-abcd-reload-evaluation.md`, then `2026-12-12-congbao-source-measurement.md`, then `2026-12-15-congbao-200-rerun-comparison.md`.
 - 22/09 ran 200 genuinely new citations through A→B→C on the test stack: 185 synced, 0 pipeline errors. Corpus afterwards: 584 documents (344 with full text), 6,476 references, 46.6% of them dangling.
-- 12/12 rebuilt the test stack from an **empty** database and re-ran the same 200 through A→B→C→D1: 181 synced (87 full, 94 `metadata_only`), 1,774 references. **That is the test stack's current corpus**; the 22/09 corpus no longer exists.
+- 12/12 rebuilt the test stack from an **empty** database and re-ran the same 200 through A→B→C→D1: 181 synced (87 full, 94 `metadata_only`), 1,774 references. The 22/09 corpus no longer exists.
 - 12/12 also found that congbao resolved 0/200 (flagged-documents §30), and that Stage C output varies materially between runs: an additive re-run added +51% rows.
+- 2026-12-14 re-ran the same 200 from an empty database with congbao fixed (§30) and the same Stage C model as 12/12 (`SDS-AI/softdream`): 193 found (175 full, 18 `metadata_only`; 172 from congbao), 4,027 references. **That is the test stack's current corpus** (`2026-12-15-congbao-200-rerun-comparison.md`).
 
 Open threads:
-- congbao discovery was fixed 2026-12-12 (flagged-documents §30) and measured on 50 of the 200 citations: 41/50 now come from congbao, and `full` went from 20 to 42 (`2026-12-12-congbao-source-measurement.md`). The full 200 haven't been re-run, and that run's Stage C used a different (local) model, so its reference counts aren't comparable.
+- flagged-documents §36 (open): wrapped "Điều N, Điều M …" lists in congbao PDF text read as Điều headings; 13 stored congbao documents lose Điều until the parser is fixed and they are rebuilt.
+- 6 citations from 2018–2025 congbao should carry but didn't resolve (report §8); the `title_only` reference share rose to 45%.
 - vbpl.vn has never been validated end to end.
 - VLM non-determinism hasn't been studied at scale.
 - A duplicate-node-path backfill is paused at 70/636 (`2026-08-05-phase0-duplicate-node-paths.md`).

@@ -599,6 +599,21 @@ Regression tests: `document-node.parser.spec.ts` → "headings end at a Unicode 
 
 Regression tests: `citation-equivalence.spec.ts`; `document.repository.integration.spec.ts` → `findDocumentIdByCitation` (another spelling, exact preferred, `PL-` only onto a Pháp lệnh) and `findDanglingByTargetCitation`; `congbao-document.repository.spec.ts` → "skips when another source holds the citation under another spelling (§35)".
 
+### 36. Wrapped "Điều N, Điều M …" lists in congbao PDF text read as Điều headings; the rest of the document folds into a generic annex
+
+|                         |                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | 🔴 Open (found 2026-12-15, not fixed)                                                                                                                 |
+| **Found**         | 2026-12-15, comparing Điều counts of the 84 documents `full` in both the 12/12 reload and the 2026-12-14 congbao re-run (`docs/report/2026-12-15-congbao-200-rerun-comparison.md` §5) |
+| **Docs affected** | 13 of the 172 congbao `full` documents on the test stack                                                                                              |
+| **DB impact**     | Wrong `document_node` trees: most Điều after the break sit as text inside one unlabelled `phu_luc` node (e.g. 102/2020/NĐ-CP 7 Điều stored, 221/2026/NĐ-CP 45, 51/2014/QH13 34 of 133). Stage C ran on those trees |
+
+**Root cause.** congbao's PDF text keeps the printed line breaks of an enumerated cross-reference list, so lines start with "Điều 27, Điều 28 hoặc Điều 29 của Luật này thì …", "Điều 14; Điều 15; …", "Điều 16 theo thẩm quyền …" or "Điều 20); …". `DIEU_KHOAN_PATTERN` (`^Điều\s+(\d+)([a-zđ]?)\s*[.:]?\s*(.*)$`) accepts any of them as a heading. The resulting ordinal goes backwards, the parser treats it as a numbering restart, and everything after it folds into a generic annex. §31's rejoin (`WRAPPED_REFERENCE_LINE`) only fires after a line ending in "tại/theo/của/các/khoản N/điểm x", not after "Điều 26," or "Điều 13;". OCR'd vanban text doesn't wrap these lists, so the same documents parsed correctly on 12/12 (51/2014/QH13: 133 Điều).
+
+**Measured** (test stack, 175 `full` documents): 14 have such lines (89 lines in all), 13 of them lose Điều: 51/2014/QH13, 01/2012/UBTVQH13, 03/2022/NĐ-CP, 258/2025/NĐ-CP, 103/2017/NĐ-CP, 38/2024/NĐ-CP, 102/2020/NĐ-CP, 123/2011/NĐ-CP, 221/2026/NĐ-CP, 23/2015/NĐ-CP, 89/2013/NĐ-CP, 99/2020/NĐ-CP, 43/2012/QĐ-TTg. Same shape, smaller: 38/2024/NĐ-CP also has "Phụ lục I CITES …" at a line start, read as an unnumbered Phụ lục.
+
+**Fix direction (not done):** either extend the rejoin to a line ending in "Điều N," / "Điều N;" / "Điều N và", or stop `DIEU_KHOAN_PATTERN` from taking a line whose ordinal is followed by `,`, `;`, `)` or a lowercase word with no `.`/`:` separator (real headings like "Điều 38 Thẩm quyền …" have no dot but continue in uppercase). Then `POST /sync/text/renormalize` (dry run first) or `POST /sync/nodes/rebuild` on the 13 documents.
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
