@@ -230,7 +230,8 @@ Check `README.md` and `docs/schema/database-design.md` before building against t
 - 2026-12-14 re-ran the same 200 from an empty database with congbao fixed (§30) and the same Stage C model as 12/12 (`SDS-AI/softdream`): 193 found (175 full, 18 `metadata_only`; 172 from congbao), 4,027 references. **That is the test stack's current corpus** (`2026-12-15-congbao-200-rerun-comparison.md`).
 
 Open threads:
-- flagged-documents §36 (open): wrapped "Điều N, Điều M …" lists in congbao PDF text read as Điều headings; 13 stored congbao documents lose Điều until the parser is fixed and they are rebuilt.
+- flagged-documents §36: wrapped cross-reference lists in congbao PDF text ("Điều 27, Điều 28 …", "Chương III Nghị định này", "Phụ lục I ban hành kèm theo …") read as headings. Fixed in code (`isInlineUnitReference`, shared by the normalizer and the parser), but the 30 affected test-stack trees are not rebuilt yet (`POST /sync/nodes/rebuild`). `detectStructureAnomalies` now logs a bent tree as `gate3`/`flagged`.
+- flagged-documents §37 (open): congbao documents printed across several Công báo issues are stored truncated (text ends "(Xem tiếp Công báo số …)"); 6 on the test stack, e.g. 51/2014/QH13 stops at Điều 41 of 133.
 - 6 citations from 2018–2025 congbao should carry but didn't resolve (report §8); the `title_only` reference share rose to 45%.
 - vbpl.vn has never been validated end to end.
 - VLM non-determinism hasn't been studied at scale.

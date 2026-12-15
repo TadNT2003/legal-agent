@@ -23,6 +23,14 @@ export class RebuildNodesResponseDto {
 
   @ApiProperty({
     description:
+      'Signs that the rebuilt tree is bent (flagged-documents §36): a numbering restart at a number other than 1, or a Phụ lục holding the body\'s next Điều. The tree is written anyway. Only set when nodeSyncOutcome is "synced"; empty when nothing was found.',
+    required: false,
+    type: [String],
+  })
+  structureAnomalies?: string[];
+
+  @ApiProperty({
+    description:
       'Gate 3 rejection reason. Only set when nodeSyncOutcome is "rejected".',
     required: false,
   })

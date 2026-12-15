@@ -182,7 +182,110 @@ const WRAPPED_REFERENCE_LINE =
 const DANGLING_REFERENCE_TAIL =
   /(?:^|\s)(?:tại|theo|của|các|(?:khoản|điểm)\s+[0-9a-zđ]+(?:\s*(?:,|và|hoặc|đến)\s*[0-9a-zđ]+)*)$/iu;
 
-/** Rejoins each wrapped inline "Điều N …" (or Chương/Mục/Phụ lục) cross-reference onto the line it was broken from — see WRAPPED_REFERENCE_LINE. */
+// §36 (docs/monitoring/law-index-flagged-documents.md): the same wrap inside an
+// enumerated list — "…quy định tại Điều 26, / Điều 27, Điều 28 hoặc Điều 29 của
+// Luật này …", "…Điều 13; / Điều 14; …", "…tại Mục 4 / Chương III Nghị định
+// này", "…theo Mẫu số 01 / Phụ lục I của Nghị định này" — leaves a previous
+// line that ends on a list separator or a number, not on one of
+// DANGLING_REFERENCE_TAIL's words, so §31's rule misses it. Read as a
+// heading, a backwards Điều/Chương number folds the rest of the document
+// into a generic annex, and a Phụ lục line swallows every later Điều.
+// What decides it is the line itself, in context:
+// - the keyword in lower case ("phụ lục của báo cáo …") is never a heading;
+// - nor is a unit number followed by `,` `;` `)` `]` ("Điều 13; Điều 14");
+// - a lower-case word after the number ("Điều 13 và Điều 14", "Chương IV
+//   theo thẩm quyền") is not either: a heading's title starts upper-case.
+//   Phụ lục is the exception — "Phụ lục ban hành kèm theo …" can be a real
+//   annex title — so there it also needs a previous line that stops
+//   mid-sentence (see endsMidSentence);
+// - an upper-case word after the number with no "."/":" separator is
+//   ambiguous: a legal title is capitalised ("Điều 36 Nghị định này",
+//   "Chương III Nghị định này") but so is a dot-less heading ("Điều 38 Thẩm
+//   quyền xử phạt …"). It is a reference only when the previous line stops
+//   mid-sentence, and never when the rest is all upper-case (a Chương/Phụ
+//   lục title such as "Chương II QUY ĐỊNH CHUNG").
+// Measured on the test-stack corpus (175 documents): of the 110
+// separator-less "Điều N" lines, 97 have punctuation or lower case after the
+// number and none is a heading; of the 7 upper-case ones, the single real
+// heading is the one whose previous line ends a sentence. All 23 "Phụ lục"
+// lines with a lower-case rest were references ("…theo Mẫu số 08 / Phụ lục
+// I ban hành kèm theo Nghị định này"). Shared with the parser
+// (document-node.parser.ts) so the two never disagree about what is a heading.
+const UNIT_REFERENCE_LINES = [
+  /^Điều\s+\d+[a-zđ]?(?![\p{L}\p{N}])(.*)$/iu,
+  /^(?:Chương|Phần|Mục|Tiểu\s+mục)\s+(?:[IVXLCDM]+|\d+)(?![\p{L}\p{N}])(.*)$/iu,
+];
+// A Phụ lục ordinal can carry a letter: "Phụ lục IIa", "Phụ lục IB",
+// "Phụ lục III-A" — without it, "Phụ lục IIb. Bản vẽ hoàn công" loses its
+// "." separator to the ordinal and reads as a capitalised reference.
+const PHU_LUC_REFERENCE_LINE =
+  /^Phụ\s+lục(?:\s+(?:[IVXLCDM]+|\d+)(?:-?[A-Za-zđ])?)?(?![\p{L}\p{N}])(.*)$/iu;
+const HEADING_CAN_FOLLOW = /(?:[.:!?]["”’')\]]*|\))$/u;
+// A heading line on its own ("Chương II", "Mục 2", "Điều 5.") ends in an
+// ordinal too, but what follows it is its title or first unit, not a
+// continued sentence.
+const BARE_UNIT_HEADING_LINE =
+  /^(?:Điều|Chương|Phần|Mục|Tiểu\s+mục|Phụ\s+lục)\s+(?:[IVXLCDM]+|\d+)[a-zđ]?[.:]?$/iu;
+
+/**
+ * True when `previous` stops mid-sentence, so the line after it continues the
+ * sentence rather than starting a heading: it doesn't end with . : ! ? or a
+ * closing parenthesis, isn't all upper-case (a heading) or a bare unit
+ * heading ("Mục 2"), has no tab (a flattened table row), and its last word
+ * ends with "," ";", is a roman numeral or single capital letter, or starts
+ * with a lower-case letter or a digit ("…Điều 14,", "…Phần A", "…tại Mục 4",
+ * "…có thuộc"). Any other word starting upper-case is not enough: a signer's
+ * name ("Trần Hồng Hà") ends the body right before a real Phụ lục heading.
+ */
+export function endsMidSentence(previous: string | undefined): boolean {
+  const text = previous?.trim();
+  if (!text) return false;
+  if (HEADING_CAN_FOLLOW.test(text)) return false;
+  if (isAllUpperCase(text) || text.includes('\t')) return false;
+  if (BARE_UNIT_HEADING_LINE.test(text)) return false;
+  const lastWord = text.slice(text.search(/\S+$/u));
+  if (/[,;]$/u.test(lastWord)) return true;
+  // A locator's own ordinal: "…tại Mục IV và Mục V Phần A", "…mục I".
+  if (/^(?:[IVXLCDM]+|[A-ZĐ])$/u.test(lastWord)) return true;
+  return /^[\p{Ll}\p{N}]/u.test(lastWord);
+}
+
+/**
+ * True when a line that starts like a Điều/Chương/Phần/Mục/Tiểu mục/Phụ lục
+ * heading is a wrapped inline cross-reference instead — see the comment
+ * above. `previous` is the line before it, if any.
+ */
+export function isInlineUnitReference(
+  line: string,
+  previous: string | undefined,
+): boolean {
+  const phuLuc = line.match(PHU_LUC_REFERENCE_LINE);
+  const match =
+    phuLuc ?? UNIT_REFERENCE_LINES.map((re) => line.match(re)).find(Boolean);
+  if (!match) return false;
+  if (startsLowerCase(line)) return true;
+  const rest = match[1];
+  if (/^\s*[,;)\]]/u.test(rest)) return true;
+  if (/^\s+\p{Ll}/u.test(rest))
+    return phuLuc ? endsMidSentence(previous) : true;
+  // "Phụ lục IIA (đối với tổ chức) ban hành kèm theo …" after "…Mẫu số 13";
+  // a real heading can carry its "(Kèm theo …)" on the same line.
+  if (phuLuc && /^\s*\(/u.test(rest)) return endsMidSentence(previous);
+  if (/^\s+\p{Lu}/u.test(rest)) {
+    if (isAllUpperCase(rest)) return false;
+    return endsMidSentence(previous);
+  }
+  return false;
+}
+
+/**
+ * Rejoins each wrapped inline "Điều N …" (or Chương/Mục/Phụ lục)
+ * cross-reference onto the line it was broken from — see
+ * WRAPPED_REFERENCE_LINE (§31) and isInlineUnitReference (§36). An
+ * isInlineUnitReference line is only joined when the previous line stops
+ * mid-sentence; otherwise it stays on its own line (the parser still won't
+ * read it as a heading), since joining it would run two paragraphs together.
+ */
 export function joinWrappedReferences(lines: string[]): {
   lines: string[];
   count: number;
@@ -193,8 +296,9 @@ export function joinWrappedReferences(lines: string[]): {
     const previous = joined[joined.length - 1];
     if (
       previous !== undefined &&
-      WRAPPED_REFERENCE_LINE.test(line) &&
-      DANGLING_REFERENCE_TAIL.test(previous)
+      ((WRAPPED_REFERENCE_LINE.test(line) &&
+        DANGLING_REFERENCE_TAIL.test(previous)) ||
+        (isInlineUnitReference(line, previous) && endsMidSentence(previous)))
     ) {
       joined[joined.length - 1] = `${previous} ${line}`;
       count++;

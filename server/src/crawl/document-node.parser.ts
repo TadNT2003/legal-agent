@@ -12,7 +12,10 @@
 // like mapValidityStatus/estimateAuthorityRank in document.repository.ts,
 // expect this to need calibration once run against live scraped text.
 
-import { normalizeLegalText } from '../text-normalization/legal-text-normalizer';
+import {
+  isInlineUnitReference,
+  normalizeLegalText,
+} from '../text-normalization/legal-text-normalizer';
 
 export type DocumentNodeType =
   | 'phan'
@@ -113,7 +116,10 @@ const DIEU_KHOAN_PATTERN = /^Điều\s+(\d+)([a-zđ]?)\s*[.:]?\s*(.*)$/iu;
 // Wrapped inline cross-references that would match this pattern without
 // being headings ("…quy định tại" / "Điều 3 Nghị định này…") are rejoined
 // before parsing — see joinWrappedReferences in
-// text-normalization/legal-text-normalizer.ts (§31).
+// text-normalization/legal-text-normalizer.ts (§31, §36). One the rejoin
+// leaves on its own line is still not taken as a heading: the main loop
+// checks isInlineUnitReference — the rule the rejoin uses — before opening a
+// Điều, Phần/Chương, Mục, Tiểu mục or Phụ lục (matchUnit below).
 
 // §19 (docs/monitoring/law-index-flagged-documents.md): a period is the
 // default Khoản separator, but some older documents (pre-1990s citation
@@ -504,6 +510,21 @@ function newNode(
   };
 }
 
+/**
+ * `pattern`'s match on lines[index], or null when the line only looks like
+ * that heading but is a wrapped inline cross-reference (§36 —
+ * isInlineUnitReference, the same rule the normalizer's rejoin uses).
+ */
+function matchUnit(
+  pattern: RegExp,
+  lines: string[],
+  index: number,
+): RegExpMatchArray | null {
+  const match = lines[index].match(pattern);
+  if (!match) return null;
+  return isInlineUnitReference(lines[index], lines[index - 1]) ? null : match;
+}
+
 function appendText(node: ParsedDocumentNode, line: string): void {
   node.textContent = node.textContent ? `${node.textContent}\n${line}` : line;
 }
@@ -591,6 +612,63 @@ export function detectDuplicateOrdinals(tree: ParsedDocumentNode[]): boolean {
     if (detectDuplicateOrdinals(node.children)) return true;
   }
   return false;
+}
+
+const RESTART_HEADING_LINE =
+  /^(?:Điều|Chương|Phần|Mục|Tiểu\s+mục)\s+([IVXLCDM]+|\d+)(?![\p{L}\p{N}])/iu;
+const DIEU_HEADING_IN_TEXT = /^Điều\s+(\d+)\s*[.:]/u;
+
+function maxDieuNumber(nodes: ParsedDocumentNode[]): number {
+  let max = 0;
+  for (const node of nodes) {
+    if (node.nodeType === 'phu_luc') continue;
+    if (node.nodeType === 'dieu')
+      max = Math.max(max, parseInt(node.ordinal, 10) || 0);
+    max = Math.max(max, maxDieuNumber(node.children));
+  }
+  return max;
+}
+
+/**
+ * Post-parse sanity check (flagged-documents §36): signs that a heading-like
+ * line that isn't one bent the tree, so a wrong tree no longer reaches the
+ * database unnoticed. Nothing is rejected on it; callers log it. Two shapes:
+ * - a generic annex opened because a Điều/Chương/Phần/Mục number repeated
+ *   (wouldRestartDocumentWide / wouldRestartAtRoot → openGenericAnnex) at a
+ *   number other than 1. A genuine restart is an attached document (a Quy
+ *   chế "ban hành kèm theo") numbering from Điều 1 / Chương I; "Điều 27" in
+ *   the middle of a Luật is a cross-reference read as a heading;
+ * - a Phụ lục whose text holds "Điều N." with N one past the body's last
+ *   Điều, and no "Điều 1.": the annex was opened too early and swallowed the
+ *   body's next Điều (a wrapped "…theo Mẫu số 01 / Phụ lục I của Nghị định
+ *   này" read as an annex heading).
+ * Returns one human-readable line per finding.
+ */
+export function detectStructureAnomalies(tree: ParsedDocumentNode[]): string[] {
+  const findings: string[] = [];
+  const nextBodyDieu = maxDieuNumber(tree) + 1;
+  for (const node of tree) {
+    if (node.nodeType !== 'phu_luc' || !node.textContent) continue;
+    const lines = node.textContent.split('\n');
+    if (node.heading === null && /^Phụ lục \d+$/u.test(node.label)) {
+      const match = lines[0].match(RESTART_HEADING_LINE);
+      if (match && romanToArabic(match[1]) !== '1') {
+        findings.push(`numbering restarts at "${lines[0].slice(0, 100)}"`);
+        continue;
+      }
+    }
+    const dieuNumbers = lines
+      .map((l) => l.match(DIEU_HEADING_IN_TEXT)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number);
+    if (dieuNumbers.includes(nextBodyDieu) && !dieuNumbers.includes(1)) {
+      const title = `${node.label}${node.heading ? ` ${node.heading}` : ''}`;
+      findings.push(
+        `"${title.slice(0, 80)}" holds Điều ${nextBodyDieu}, the body's next Điều`,
+      );
+    }
+  }
+  return findings;
 }
 
 export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
@@ -820,7 +898,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       // throughout, and a multi-line title block (Quốc hiệu header, then
       // "QCVN ...", then the standard's own name) would otherwise fragment
       // into several sibling nodes instead of staying one annex.
-      const phuLucMatch = line.match(PHU_LUC_PATTERN);
+      const phuLucMatch = matchUnit(PHU_LUC_PATTERN, lines, i);
       if (phuLucMatch) {
         // A "Phụ lục N" line repeating the SAME numeral as the currently
         // open annex is a running section/page header, not a new annex —
@@ -846,7 +924,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue;
     }
 
-    const phuLucMatch = line.match(PHU_LUC_PATTERN);
+    const phuLucMatch = matchUnit(PHU_LUC_PATTERN, lines, i);
     if (phuLucMatch) {
       inFooter = false;
       inTable = false;
@@ -918,10 +996,10 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     // block anywhere it appears in the body.
     if (canCuNode) {
       const stillCanCu = !(
-        DIEU_KHOAN_PATTERN.test(line) ||
-        PHAN_CHUONG_PATTERN.test(line) ||
-        MUC_PATTERN.test(line) ||
-        TIEU_MUC_PATTERN.test(line)
+        matchUnit(DIEU_KHOAN_PATTERN, lines, i) ||
+        matchUnit(PHAN_CHUONG_PATTERN, lines, i) ||
+        matchUnit(MUC_PATTERN, lines, i) ||
+        matchUnit(TIEU_MUC_PATTERN, lines, i)
       );
       if (stillCanCu) {
         appendText(canCuNode, line);
@@ -1012,7 +1090,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     // NEXT line is set alongside pendingQuoteCitation further down.
     const wasAfterAmendmentAnnotation = justSawAmendmentAnnotation;
 
-    const dieuMatch = line.match(DIEU_KHOAN_PATTERN);
+    const dieuMatch = matchUnit(DIEU_KHOAN_PATTERN, lines, i);
     if (dieuMatch) {
       inTable = false;
       inHtmlTable = false;
@@ -1037,7 +1115,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue;
     }
 
-    const phanChuongMatch = line.match(PHAN_CHUONG_PATTERN);
+    const phanChuongMatch = matchUnit(PHAN_CHUONG_PATTERN, lines, i);
     if (phanChuongMatch) {
       inTable = false;
       inHtmlTable = false;
@@ -1065,7 +1143,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue;
     }
 
-    const tieuMucMatch = line.match(TIEU_MUC_PATTERN);
+    const tieuMucMatch = matchUnit(TIEU_MUC_PATTERN, lines, i);
     if (tieuMucMatch) {
       inTable = false;
       inHtmlTable = false;
@@ -1088,7 +1166,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue;
     }
 
-    const mucMatch = line.match(MUC_PATTERN);
+    const mucMatch = matchUnit(MUC_PATTERN, lines, i);
     if (mucMatch) {
       inTable = false;
       inHtmlTable = false;

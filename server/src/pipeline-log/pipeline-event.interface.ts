@@ -9,8 +9,19 @@
 export type PipelineLogStage =
   'gate0' | 'gate1' | 'gate2' | 'gate3' | 'document-processor';
 
+/**
+ * `flagged` — written but suspect: Gate 3 accepted the tree, and
+ * detectStructureAnomalies found a sign that it is bent (flagged-documents
+ * §36). `reason` lists the findings.
+ */
 export type PipelineLogOutcome =
-  'skipped' | 'not_found' | 'fallback_triggered' | 'rejected' | 'error' | 'ok';
+  | 'skipped'
+  | 'not_found'
+  | 'fallback_triggered'
+  | 'rejected'
+  | 'flagged'
+  | 'error'
+  | 'ok';
 
 export interface PipelineLogEvent {
   timestamp: string;

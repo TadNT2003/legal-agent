@@ -67,6 +67,7 @@ export class CongbaoCrawlService {
     const raw = await this.client.fetchDocumentPage(url);
     const parsed = parseCongbaoDocument(raw);
 
+    let anomalies: string[] = [];
     try {
       const result = await this.repo.getDb().transaction(async (tx) => {
         const repo = this.repo.withTx(tx);
@@ -95,6 +96,9 @@ export class CongbaoCrawlService {
             if (syncResult.outcome === 'rejected') {
               throw new NodeSyncRejectedError(syncResult.reason);
             }
+            if (syncResult.outcome === 'synced') {
+              anomalies = syncResult.anomalies;
+            }
             nodeSyncOutcome = syncResult.outcome;
           } catch (err) {
             if (err instanceof NodeSyncRejectedError) throw err;
@@ -114,6 +118,21 @@ export class CongbaoCrawlService {
           nodeSyncOutcome,
         };
       });
+
+      if (result.documentId && anomalies.length > 0) {
+        this.logger.warn(
+          `Suspect node tree for ${url}: ${anomalies.join('; ')}`,
+        );
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'congbao.chinhphu.vn',
+          stage: 'gate3',
+          outcome: 'flagged',
+          reason: anomalies.join('; '),
+          runId,
+        });
+      }
 
       if (result.documentId && result.nodeSyncOutcome === 'synced') {
         try {

@@ -420,6 +420,7 @@ export class SyncService {
     citationId: string;
     nodeSyncOutcome: 'synced' | 'empty' | 'rejected';
     nodeCount?: number;
+    structureAnomalies?: string[];
     rejectReason?: string;
     unitsProcessed?: number;
     referencesInserted?: number;
@@ -460,6 +461,12 @@ export class SyncService {
       };
     }
 
+    if (syncResult.anomalies.length > 0) {
+      this.logger.warn(
+        `Suspect node tree after rebuilding ${documentId}: ${syncResult.anomalies.join('; ')}`,
+      );
+    }
+
     let unitsProcessed: number | undefined;
     let referencesInserted: number | undefined;
     try {
@@ -480,6 +487,7 @@ export class SyncService {
       citationId: doc.citationId,
       nodeSyncOutcome: 'synced',
       nodeCount: syncResult.nodeCount,
+      structureAnomalies: syncResult.anomalies,
       unitsProcessed,
       referencesInserted,
     };

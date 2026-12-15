@@ -28,6 +28,7 @@ function buildService(mockDb: MockDb) {
       Promise<{
         outcome: 'synced' | 'empty' | 'rejected';
         nodeCount?: number;
+        anomalies?: string[];
         reason?: string;
       }>,
       [string, { fullText: string | null }, boolean]
@@ -107,7 +108,11 @@ describe('SyncService.rebuildDocumentNodes', () => {
       rawSource: { fullText: 'Điều 1. Test' },
     });
     const { service, nodeRepo, referenceExtraction } = buildService(mockDb);
-    nodeRepo.syncNodes.mockResolvedValue({ outcome: 'synced', nodeCount: 1 });
+    nodeRepo.syncNodes.mockResolvedValue({
+      outcome: 'synced',
+      nodeCount: 1,
+      anomalies: [],
+    });
     referenceExtraction.extractAndPersist.mockResolvedValue({
       unitsProcessed: 1,
       referencesInserted: 0,
@@ -147,7 +152,11 @@ describe('SyncService.rebuildDocumentNodes', () => {
       rawSource: { fullText: 'Điều 1. Test' },
     });
     const { service, nodeRepo, referenceExtraction } = buildService(mockDb);
-    nodeRepo.syncNodes.mockResolvedValue({ outcome: 'synced', nodeCount: 5 });
+    nodeRepo.syncNodes.mockResolvedValue({
+      outcome: 'synced',
+      nodeCount: 5,
+      anomalies: [],
+    });
     referenceExtraction.extractAndPersist.mockResolvedValue({
       unitsProcessed: 2,
       referencesInserted: 1,
@@ -164,6 +173,7 @@ describe('SyncService.rebuildDocumentNodes', () => {
       citationId: '01/2025/QH15',
       nodeSyncOutcome: 'synced',
       nodeCount: 5,
+      structureAnomalies: [],
       unitsProcessed: 2,
       referencesInserted: 1,
     });
@@ -219,7 +229,11 @@ describe('SyncService.rebuildDocumentNodes', () => {
       rawSource: { fullText: 'Điều 1. Test' },
     });
     const { service, nodeRepo, referenceExtraction } = buildService(mockDb);
-    nodeRepo.syncNodes.mockResolvedValue({ outcome: 'synced', nodeCount: 3 });
+    nodeRepo.syncNodes.mockResolvedValue({
+      outcome: 'synced',
+      nodeCount: 3,
+      anomalies: [],
+    });
     referenceExtraction.extractAndPersist.mockRejectedValue(
       new Error('Bifrost unreachable'),
     );
@@ -231,6 +245,7 @@ describe('SyncService.rebuildDocumentNodes', () => {
       citationId: '01/2025/QH15',
       nodeSyncOutcome: 'synced',
       nodeCount: 3,
+      structureAnomalies: [],
       unitsProcessed: undefined,
       referencesInserted: undefined,
     });

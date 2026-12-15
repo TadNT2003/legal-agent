@@ -1,6 +1,7 @@
 import {
   countDieuNodes,
   detectDuplicateOrdinals,
+  detectStructureAnomalies,
   parseDocumentBody,
   ParsedDocumentNode,
   romanToArabic,
@@ -1384,6 +1385,134 @@ describe('parseDocumentBody — hard-wrapped PDF cross-references (§31)', () =>
     expect(roots[1].children[0].textContent).toContain(
       'quy định tại Điểm c Điều 2 Nghị định này.',
     );
+  });
+});
+
+describe('parseDocumentBody — wrapped references in enumerated lists (§36)', () => {
+  const ordinals = (roots: ParsedDocumentNode[], type: string): string[] => {
+    const out: string[] = [];
+    const walk = (n: ParsedDocumentNode) => {
+      if (n.nodeType === type) out.push(n.ordinal);
+      n.children.forEach(walk);
+    };
+    roots.forEach(walk);
+    return out;
+  };
+
+  it('keeps a wrapped "Điều N, Điều M …" list inside its sentence instead of restarting the tree (51/2014/QH13)', () => {
+    const roots = parseDocumentBody(
+      [
+        'Điều 31. Thông báo',
+        '1. Trường hợp đơn không đủ nội dung quy định tại Điều 26,',
+        'Điều 27, Điều 28 hoặc Điều 29 của Luật này thì Tòa án thông báo.',
+        'Điều 32. Trả lại đơn',
+        'Nội dung.',
+      ].join('\n'),
+    );
+    expect(ordinals(roots, 'dieu')).toEqual(['31', '32']);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(false);
+    expect(detectStructureAnomalies(roots)).toEqual([]);
+  });
+
+  it('does not read a list line after a finished sentence as a heading either', () => {
+    const roots = parseDocumentBody(
+      [
+        'Điều 40. Thẩm quyền',
+        'Nội dung.',
+        'Điều 14; Điều 15; Điều 16 được thực hiện như sau:',
+        'Điều 41. Hiệu lực',
+      ].join('\n'),
+    );
+    expect(ordinals(roots, 'dieu')).toEqual(['40', '41']);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(false);
+  });
+
+  it('keeps a wrapped "Chương III Nghị định này" reference out of the Chương sequence (54/2017/NĐ-CP)', () => {
+    const roots = parseDocumentBody(
+      [
+        'Chương III',
+        'KINH DOANH THUỐC',
+        'Điều 20. Phạm vi',
+        '1. Biện pháp an ninh quy định tại Mục 4',
+        'Chương III Nghị định này của cơ sở kinh doanh thuốc.',
+        'Chương IV',
+        'ĐIỀU KHOẢN THI HÀNH',
+        'Điều 21. Hiệu lực',
+      ].join('\n'),
+    );
+    expect(ordinals(roots, 'chuong')).toEqual(['3', '4']);
+    expect(ordinals(roots, 'dieu')).toEqual(['20', '21']);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(false);
+  });
+
+  it('does not open an annex on a wrapped "Phụ lục I ban hành kèm theo …" reference, so later Điều survive (102/2020/NĐ-CP)', () => {
+    const roots = parseDocumentBody(
+      [
+        'Điều 7. Hồ sơ',
+        'a) Bảng kê gỗ nhập khẩu do chủ gỗ lập theo Mẫu số 01 hoặc Mẫu số 02',
+        'Phụ lục I ban hành kèm theo Nghị định này.',
+        'Điều 8. Kiểm tra',
+        'Nội dung.',
+        'Nguyễn Xuân Phúc',
+        'Phụ lục I',
+        '(Kèm theo Nghị định số 102/2020/NĐ-CP)',
+        'Mẫu số 01',
+      ].join('\n'),
+    );
+    expect(ordinals(roots, 'dieu')).toEqual(['7', '8']);
+    expect(roots.filter((r) => r.nodeType === 'phu_luc')).toHaveLength(1);
+  });
+});
+
+describe('detectStructureAnomalies (§36)', () => {
+  it('flags a numbering restart at a number other than 1', () => {
+    const roots = parseDocumentBody(
+      ['Điều 27. A', 'Điều 28. B', 'Nội dung.', 'Điều 27. C', 'Nội dung.'].join(
+        '\n',
+      ),
+    );
+    expect(detectStructureAnomalies(roots)).toEqual([
+      'numbering restarts at "Điều 27. C"',
+    ]);
+  });
+
+  it('does not flag an attached document numbering from Điều 1', () => {
+    const roots = parseDocumentBody(
+      [
+        'Điều 1. Ban hành kèm theo Quyết định này Quy chế.',
+        'Điều 2. Hiệu lực.',
+        'Điều 1. Phạm vi điều chỉnh',
+        'Nội dung.',
+        'Điều 2. Đối tượng áp dụng',
+      ].join('\n'),
+    );
+    expect(detectStructureAnomalies(roots)).toEqual([]);
+  });
+
+  it("flags a Phụ lục that holds the body's next Điều", () => {
+    const roots = parseDocumentBody(
+      ['Điều 1. A', 'Nội dung.', 'Phụ lục I', 'Điều 2. B', 'Nội dung.'].join(
+        '\n',
+      ),
+    );
+    expect(detectStructureAnomalies(roots)).toEqual([
+      '"Phụ lục I" holds Điều 2, the body\'s next Điều',
+    ]);
+  });
+
+  it('does not flag a Phụ lục holding its own Điều 1 … sequence', () => {
+    const roots = parseDocumentBody(
+      [
+        'Điều 1. A',
+        'Điều 2. B',
+        'Phụ lục',
+        'QUY CHẾ',
+        'Điều 1. Phạm vi',
+        'Điều 2. Đối tượng',
+        'Điều 3. Giải thích',
+      ].join('\n'),
+    );
+    expect(detectStructureAnomalies(roots)).toEqual([]);
   });
 });
 

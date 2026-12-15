@@ -154,6 +154,7 @@ export class ChinhPhuCrawlService {
     const extracted = await this.extractViaDocumentProcessor(raw, runId);
     const parsed = parseChinhPhuDocument(raw, extracted);
 
+    let anomalies: string[] = [];
     try {
       // Same transactional treatment as crawl.service.ts's syncDocument —
       // Gate 3 must leave zero document/document_node rows on reject.
@@ -184,6 +185,9 @@ export class ChinhPhuCrawlService {
             if (syncResult.outcome === 'rejected') {
               throw new NodeSyncRejectedError(syncResult.reason);
             }
+            if (syncResult.outcome === 'synced') {
+              anomalies = syncResult.anomalies;
+            }
             nodeSyncOutcome = syncResult.outcome;
           } catch (err) {
             if (err instanceof NodeSyncRejectedError) throw err;
@@ -203,6 +207,21 @@ export class ChinhPhuCrawlService {
           nodeSyncOutcome,
         };
       });
+
+      if (result.documentId && anomalies.length > 0) {
+        this.logger.warn(
+          `Suspect node tree for ${url}: ${anomalies.join('; ')}`,
+        );
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vanban.chinhphu.vn',
+          stage: 'gate3',
+          outcome: 'flagged',
+          reason: anomalies.join('; '),
+          runId,
+        });
+      }
 
       if (result.documentId && result.nodeSyncOutcome === 'synced') {
         try {

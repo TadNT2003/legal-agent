@@ -599,20 +599,83 @@ Regression tests: `document-node.parser.spec.ts` → "headings end at a Unicode 
 
 Regression tests: `citation-equivalence.spec.ts`; `document.repository.integration.spec.ts` → `findDocumentIdByCitation` (another spelling, exact preferred, `PL-` only onto a Pháp lệnh) and `findDanglingByTargetCitation`; `congbao-document.repository.spec.ts` → "skips when another source holds the citation under another spelling (§35)".
 
-### 36. Wrapped "Điều N, Điều M …" lists in congbao PDF text read as Điều headings; the rest of the document folds into a generic annex
+### 36. Wrapped cross-reference lists in congbao PDF text read as Điều/Chương/Phụ lục headings; the rest of the document folds into an annex
 
 |                         |                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | 🔴 Open (found 2026-12-15, not fixed)                                                                                                                 |
+| **Status**        | 🟡 Fixed in code 2026-12-15, **not yet applied to the test stack** (the stored trees are still the old ones)                                          |
 | **Found**         | 2026-12-15, comparing Điều counts of the 84 documents `full` in both the 12/12 reload and the 2026-12-14 congbao re-run (`docs/report/2026-12-15-congbao-200-rerun-comparison.md` §5) |
-| **Docs affected** | 13 of the 172 congbao `full` documents on the test stack                                                                                              |
-| **DB impact**     | Wrong `document_node` trees: most Điều after the break sit as text inside one unlabelled `phu_luc` node (e.g. 102/2020/NĐ-CP 7 Điều stored, 221/2026/NĐ-CP 45, 51/2014/QH13 34 of 133). Stage C ran on those trees |
+| **Docs affected** | 30 of the 172 congbao `full` documents on the test stack get a different tree under the fix (first estimate: 13, counting the Điều shape only)       |
+| **DB impact**     | Wrong `document_node` trees: the Điều after the break sit as text inside one `phu_luc` node (e.g. 102/2020/NĐ-CP 7 Điều stored of 30, 42/2026/NĐ-CP 16 of 53, 221/2026/NĐ-CP 45 of 86). Stage C ran on those trees |
 
-**Root cause.** congbao's PDF text keeps the printed line breaks of an enumerated cross-reference list, so lines start with "Điều 27, Điều 28 hoặc Điều 29 của Luật này thì …", "Điều 14; Điều 15; …", "Điều 16 theo thẩm quyền …" or "Điều 20); …". `DIEU_KHOAN_PATTERN` (`^Điều\s+(\d+)([a-zđ]?)\s*[.:]?\s*(.*)$`) accepts any of them as a heading. The resulting ordinal goes backwards, the parser treats it as a numbering restart, and everything after it folds into a generic annex. §31's rejoin (`WRAPPED_REFERENCE_LINE`) only fires after a line ending in "tại/theo/của/các/khoản N/điểm x", not after "Điều 26," or "Điều 13;". OCR'd vanban text doesn't wrap these lists, so the same documents parsed correctly on 12/12 (51/2014/QH13: 133 Điều).
+**Root cause.** congbao's PDF text keeps the printed line breaks, so a cross-reference wrapped inside an enumerated list starts a line: "Điều 27, Điều 28 hoặc Điều 29 của Luật này thì …", "Điều 14; Điều 15; …", "Chương IV theo thẩm quyền …", "Chương III Nghị định này …", "Phụ lục I ban hành kèm theo Nghị định này.". The heading patterns accept these. Three things then go wrong:
+- a Điều or Chương number that was already seen counts as a numbering restart, and everything after it folds into a generic annex;
+- a Điều number that wasn't seen yet becomes a fake Điều;
+- a Phụ lục line opens an annex in the middle of the body, and every later Điều becomes text inside it. This was the larger share, and the first estimate (13 documents) missed it: the fake annex has a heading, so it doesn't look like a restart.
 
-**Measured** (test stack, 175 `full` documents): 14 have such lines (89 lines in all), 13 of them lose Điều: 51/2014/QH13, 01/2012/UBTVQH13, 03/2022/NĐ-CP, 258/2025/NĐ-CP, 103/2017/NĐ-CP, 38/2024/NĐ-CP, 102/2020/NĐ-CP, 123/2011/NĐ-CP, 221/2026/NĐ-CP, 23/2015/NĐ-CP, 89/2013/NĐ-CP, 99/2020/NĐ-CP, 43/2012/QĐ-TTg. Same shape, smaller: 38/2024/NĐ-CP also has "Phụ lục I CITES …" at a line start, read as an unnumbered Phụ lục.
+§31's rejoin (`WRAPPED_REFERENCE_LINE`) only fires after a line ending in "tại/theo/của/các/khoản N/điểm x", not after "Điều 26,", "Điều 13;", "Mục 4" or "Mẫu số 01". The congbao-pdf reflow never joins a line that starts like a heading. OCR'd vanban text doesn't wrap these lists, so the same documents parsed correctly on 12/12 (51/2014/QH13: 133 Điều).
 
-**Fix direction (not done):** either extend the rejoin to a line ending in "Điều N," / "Điều N;" / "Điều N và", or stop `DIEU_KHOAN_PATTERN` from taking a line whose ordinal is followed by `,`, `;`, `)` or a lowercase word with no `.`/`:` separator (real headings like "Điều 38 Thẩm quyền …" have no dot but continue in uppercase). Then `POST /sync/text/renormalize` (dry run first) or `POST /sync/nodes/rebuild` on the 13 documents.
+**Fix.** One rule now decides "heading or wrapped reference" for both the normalizer and the parser: `isInlineUnitReference` (with `endsMidSentence`) in `text-normalization/legal-text-normalizer.ts`. A line starting like a Điều/Chương/Phần/Mục/Tiểu mục/Phụ lục heading is a reference when:
+- the keyword is in lower case ("phụ lục của báo cáo …"), or the number is followed by `,` `;` `)` `]`;
+- a lower-case word follows the number. A heading's title starts upper-case. For Phụ lục the previous line must also stop mid-sentence, since "Phụ lục ban hành kèm theo …" can be a real title;
+- a capitalised word follows the number with no "."/":", the rest isn't all caps, and the previous line stops mid-sentence ("…Điều 14," / "…tại Mục 4" / "…Phần A" / "…có thuộc"). A previous line ending in . : ! ? or ")", an all-caps line, a bare "Mục 2", a tabbed table row, or a word starting upper-case (a signer's name, "Trần Hồng Hà", right before a real Phụ lục) doesn't count.
+
+`joinWrappedReferences` rejoins such a line when the previous line stops mid-sentence, and the parser (`matchUnit`) refuses to open a heading on it in every case. Lettered Phụ lục ordinals ("IIa", "IIIB", "III-A") are read as part of the number, so their "." still counts as a separator.
+
+**Post-parse check.** `detectStructureAnomalies` (in `document-node.parser.ts`) flags a tree that still looks bent. It catches two shapes:
+- a generic annex opened by a number restart at anything but 1. A genuine attached document numbers from Điều 1 / Chương I;
+- a Phụ lục holding the body's next Điều, without a "Điều 1." of its own.
+
+`syncNodes` returns the findings (`anomalies`). The crawl services log them to `log/stage-a-events.jsonl` as `stage: 'gate3', outcome: 'flagged'`, and `POST /sync/nodes/rebuild` returns them as `structureAnomalies`. Nothing is rejected on them.
+
+**Measured** (test stack, the 175 stored full texts, old parser vs new):
+- Trees changed: 30.
+- Documents flagged by `detectStructureAnomalies`: 26 → 2.
+- Documents whose Điều run exactly 1…N: 163 → 173.
+- Against the 12/12 OCR counts, 79 of 83 documents match, up from 75.
+- The normalizer stays idempotent on all 175 documents.
+
+Every heading node the new parser drops was checked by hand. All of them are references: "Điều 72 Luật PPP:", "Điều 6 được sửa đổi …", "Phụ lục I ban hành kèm theo Nghị định này;", "Phụ lục VII; Phụ lục IX …", and so on. A real "Phụ lục I" right after a signer's name (221/2026/NĐ-CP) is kept.
+
+Changed documents: 51/2014/QH13, 54/2017/NĐ-CP, 18/2015/NĐ-CP, 03/2022/NĐ-CP, 01/2012/NĐ-CP, 258/2025/NĐ-CP, 103/2017/NĐ-CP, 38/2024/NĐ-CP, 39/2018/NĐ-CP, 28/2021/NĐ-CP, 62/2025/NĐ-CP, 42/2026/NĐ-CP, 109/2021/NĐ-CP, 91/2018/NĐ-CP, 102/2020/NĐ-CP, 15/2018/NĐ-CP, 92/2021/NĐ-CP, 123/2011/NĐ-CP, 147/2018/NĐ-CP, 221/2026/NĐ-CP, 23/2015/NĐ-CP, 50/2024/NĐ-CP, 147/2025/NĐ-CP, 89/2013/NĐ-CP, 99/2020/NĐ-CP, 85/2020/NĐ-CP, 58/2015/QĐ-TTg, 11/2012/QĐ-TTg, 43/2012/QĐ-TTg, 34/2016/QĐ-TTg.
+
+**Still open after the fix:**
+- **51/2014/QH13 stays at 41 Điều**, because its stored text ends there. That is §37, not this bug.
+- **38/2024/NĐ-CP now has 62 Điều against 55 from 12/12's OCR.** The new run is a continuous 1…62 and the text cites "Điều 52 Nghị định này", so the OCR count is the likely short one. Not checked against the printed document.
+- **Still flagged (other shapes):** 42/2026/NĐ-CP has quoted amendment Điều ("Điều 34a/34b/34c", "Điều 50 …") read as headings, an older quote-handling gap. 211/2025/QH15's own text prints "Điều 2" twice.
+- **Unhandled shapes:**
+  - 56/2024/QH15 has "…tại … Điều 52 và / Điều 68." The wrapped part carries its own ".", so it still reads as a stray Điều 68.
+  - 01/2012/UBTVQH13 (the consolidation-format template) has placeholder "Điều 157" lines. The first estimate counted it, but it is a different shape and its tree is unchanged.
+
+Regression tests: `legal-text-normalizer.spec.ts`, which uses real line pairs from the corpus for "isInlineUnitReference — wrapped references in enumerated lists (§36)", "endsMidSentence (§36)" and "joinWrappedReferences — enumerated lists (§36)". `document-node.parser.spec.ts`, under "parseDocumentBody — wrapped references in enumerated lists (§36)" (Điều list, Chương, Phụ lục) and "detectStructureAnomalies (§36)".
+
+**To apply:** run `POST /sync/nodes/rebuild` on the 30 documents. The fix sits in the parse-time path, so a rebuild from the stored `fullText` is enough. The rebuild re-runs Stage C. Re-running congbao normalization with `POST /sync/text/renormalize` isn't needed.
+
+### 37. A congbao document printed across several Công báo issues is stored truncated: only the first issue's PDF is read
+
+|                         |                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | 🔴 Open (found 2026-12-15, not investigated)                                                                                                          |
+| **Found**         | 2026-12-15, while checking why 51/2014/QH13 stayed at 41 of 133 Điều after the §36 fix                                                               |
+| **Docs affected** | 6 congbao `full` documents on the test stack                                                                                                          |
+| **DB impact**     | `fullText`, node tree and references cover only the first part of the document                                                                        |
+
+**Symptom.** The stored text ends with "(Xem tiếp Công báo số 685 + 686)": a long document is printed across consecutive Công báo issues, and `CongbaoClientService` reads one attachment (the DOCX, else the first PDF), so everything after the first issue is missing. Affected:
+
+| Document | Last stored Điều | Continuation |
+| --- | --- | --- |
+| 51/2014/QH13 | 41 (of 133; 12/12 OCR) | Công báo số 685 + 686 |
+| 54/2017/NĐ-CP | 78 (after the §36 fix) | 371 + 372 |
+| 29/2021/NĐ-CP | 74 | 513 + 514 |
+| 242/2025/NĐ-CP | 99 | 1389 + 1390 |
+| 50/2024/NĐ-CP | 7 (after the §36 fix) | 673 + 674 |
+| 11/2020/NĐ-CP | 11 | 165 + 166 |
+
+**Not yet known:**
+- Whether congbao's document page lists the continuation issues' PDFs (several attachments) or the continuation is a separate page.
+- Whether some documents have a DOCX that carries the whole text.
+
+Next step: look at one live document page (51/2014/QH13) before choosing a fix. The marker itself is an easy detector: a text ending in "(Xem tiếp Công báo số …)" should at least be logged, not stored as complete.
 
 ---
 

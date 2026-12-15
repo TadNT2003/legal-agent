@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import {
   countDieuNodes,
+  detectStructureAnomalies,
   parseDocumentBody,
   type DocumentTextSource,
   type ParsedDocumentNode,
@@ -27,8 +28,13 @@ export class NodeSyncRejectedError extends Error {
   }
 }
 
+/**
+ * `anomalies` — detectStructureAnomalies' findings on the tree just written
+ * (flagged-documents §36): not a reject, a signal for the caller to log.
+ * Always empty when the content was unchanged and the existing tree kept.
+ */
 export type SyncNodesResult =
-  | { outcome: 'synced'; nodeCount: number }
+  | { outcome: 'synced'; nodeCount: number; anomalies: string[] }
   | { outcome: 'empty' }
   | { outcome: 'rejected'; reason: string };
 
@@ -125,7 +131,7 @@ export class DocumentNodeRepository {
     if (!contentChanged) {
       const existingCount = await this.countNodes(documentId);
       if (existingCount > 0) {
-        return { outcome: 'synced', nodeCount: existingCount };
+        return { outcome: 'synced', nodeCount: existingCount, anomalies: [] };
       }
     }
 
@@ -153,7 +159,11 @@ export class DocumentNodeRepository {
     for (const root of tree) {
       nodeCount += await this.insertNode(documentId, null, null, root, meta);
     }
-    return { outcome: 'synced', nodeCount };
+    return {
+      outcome: 'synced',
+      nodeCount,
+      anomalies: detectStructureAnomalies(tree),
+    };
   }
 
   private async countNodes(documentId: string): Promise<number> {

@@ -270,6 +270,7 @@ export class CrawlService {
 
     parsed = await this.resolveGate2(parsed, runId);
 
+    let anomalies: string[] = [];
     try {
       // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
       // on reject — see document-node.repository.ts's syncNodes and
@@ -306,6 +307,9 @@ export class CrawlService {
           if (syncResult.outcome === 'rejected') {
             throw new NodeSyncRejectedError(syncResult.reason);
           }
+          if (syncResult.outcome === 'synced') {
+            anomalies = syncResult.anomalies;
+          }
           nodeSyncOutcome = syncResult.outcome;
         } catch (err) {
           if (err instanceof NodeSyncRejectedError) throw err;
@@ -330,6 +334,7 @@ export class CrawlService {
         return { documentId, changed, healedReferences: 0, nodeSyncOutcome };
       });
 
+      await this.logStructureAnomalies(parsed, url, runId, anomalies);
       if (result.documentId && result.nodeSyncOutcome === 'synced') {
         await this.runReferenceExtraction(
           result.documentId,
@@ -359,6 +364,26 @@ export class CrawlService {
       }
       throw err;
     }
+  }
+
+  /** Logs syncNodes' structure anomalies (flagged-documents §36) for a tree that was written anyway — see SyncNodesResult. */
+  private async logStructureAnomalies(
+    parsed: ParsedVbplDocument,
+    url: string,
+    runId: string,
+    anomalies: string[],
+  ): Promise<void> {
+    if (anomalies.length === 0) return;
+    this.logger.warn(`Suspect node tree for ${url}: ${anomalies.join('; ')}`);
+    await this.pipelineLog.log({
+      citation: parsed.attributes.citation,
+      title: parsed.title,
+      source: 'vbpl.vn',
+      stage: 'gate3',
+      outcome: 'flagged',
+      reason: anomalies.join('; '),
+      runId,
+    });
   }
 
   /**
@@ -416,6 +441,7 @@ export class CrawlService {
 
     const runId = randomUUID();
     parsed = await this.resolveGate2(parsed, runId);
+    let anomalies: string[] = [];
     try {
       // Same transactional treatment as syncDocument above, and for the
       // same reason: a Gate 3 reject on a re-sync must leave the existing
@@ -460,6 +486,9 @@ export class CrawlService {
           if (syncResult.outcome === 'rejected') {
             throw new NodeSyncRejectedError(syncResult.reason);
           }
+          if (syncResult.outcome === 'synced') {
+            anomalies = syncResult.anomalies;
+          }
           nodeSyncOutcome = syncResult.outcome;
         } catch (err) {
           if (err instanceof NodeSyncRejectedError) throw err;
@@ -479,6 +508,7 @@ export class CrawlService {
         };
       });
 
+      await this.logStructureAnomalies(parsed, url, runId, anomalies);
       if ('documentId' in result && result.nodeSyncOutcome === 'synced') {
         await this.runReferenceExtraction(
           result.documentId,

@@ -43,7 +43,7 @@ describe('CongbaoCrawlService', () => {
     mockNodeRepo = {
       syncNodes: jest
         .fn()
-        .mockResolvedValue({ outcome: 'synced', nodeCount: 1 }),
+        .mockResolvedValue({ outcome: 'synced', nodeCount: 1, anomalies: [] }),
       withTx: jest.fn(),
     };
     mockNodeRepo.withTx.mockReturnValue(mockNodeRepo);

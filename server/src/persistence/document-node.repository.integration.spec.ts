@@ -246,7 +246,11 @@ describe('DocumentNodeRepository (SQLite integration)', () => {
       const result = await repo.syncNodes('doc-1', parsed, true);
 
       // 2 Điều nodes + 1 Khoản node under Điều 1 = 3.
-      expect(result).toEqual({ outcome: 'synced', nodeCount: 3 });
+      expect(result).toEqual({
+        outcome: 'synced',
+        nodeCount: 3,
+        anomalies: [],
+      });
     });
 
     it('returns { outcome: "synced", nodeCount } for the unchanged/already-synced fast path too', async () => {
@@ -261,7 +265,11 @@ describe('DocumentNodeRepository (SQLite integration)', () => {
 
       const result = await repo.syncNodes('doc-1', parsed, false);
 
-      expect(result).toEqual({ outcome: 'synced', nodeCount: 2 });
+      expect(result).toEqual({
+        outcome: 'synced',
+        nodeCount: 2,
+        anomalies: [],
+      });
     });
 
     it('returns { outcome: "empty" } and clears any existing nodes when fullText is null (no body text at all — not a Gate 3 reject)', async () => {
