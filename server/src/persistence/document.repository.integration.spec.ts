@@ -242,6 +242,49 @@ describe('DocumentRepository (SQLite integration)', () => {
       const result = await repo.findDocumentIdByCitation('01/2025/QH15');
       expect(result).toBe('doc-1');
     });
+
+    // §35: congbao stores the number its document prints ("4/2023/NĐ-CP");
+    // citing documents and the LLM write "04/2023/NĐ-CP".
+    const insert = (id: string, citation: string, type = 'Nghị định') =>
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version) VALUES ('${id}', '${citation}', 'Test', '${type}', 'ib-1', '2023-01-01', 'v1')`,
+      );
+
+    it('finds a document stored under another spelling of the number', async () => {
+      insert('doc-4', '4/2023/NĐ-CP');
+      expect(await repo.findDocumentIdByCitation('04/2023/NĐ-CP')).toBe(
+        'doc-4',
+      );
+    });
+
+    it('prefers the exact spelling when both are stored', async () => {
+      insert('doc-4', '4/2023/NĐ-CP');
+      insert('doc-04', '04/2023/NĐ-CP');
+      expect(await repo.findDocumentIdByCitation('04/2023/NĐ-CP')).toBe(
+        'doc-04',
+      );
+    });
+
+    it('matches across PL- only onto a Pháp lệnh', async () => {
+      insert('doc-pl', '15/2011/UBTVQH12', 'Pháp lệnh');
+      insert('doc-nq', '16/2011/UBTVQH12', 'Nghị quyết');
+      expect(await repo.findDocumentIdByCitation('15/2011/PL-UBTVQH12')).toBe(
+        'doc-pl',
+      );
+      expect(
+        await repo.findDocumentIdByCitation('16/2011/PL-UBTVQH12'),
+      ).toBeNull();
+    });
+  });
+
+  describe('findDanglingByTargetCitation', () => {
+    it('scans every spelling of a targeted citation', async () => {
+      sqlite.exec(
+        `INSERT INTO document_reference (id, reference_type, raw_citation_text, target_citation) VALUES ('r-04', 'cites', 'x', '04/2023/NĐ-CP'), ('r-4', 'cites', 'x', '4/2023/NĐ-CP'), ('r-other', 'cites', 'x', '14/2023/NĐ-CP')`,
+      );
+      const rows = await repo.findDanglingByTargetCitation('4/2023/NĐ-CP');
+      expect(rows.map((r) => r.id).sort()).toEqual(['r-04', 'r-4']);
+    });
   });
 
   describe('checkCitationGate', () => {

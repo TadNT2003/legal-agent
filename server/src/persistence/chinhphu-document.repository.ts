@@ -102,9 +102,10 @@ export class ChinhPhuDocumentRepository {
     });
 
     if (!existing) {
-      const byCitation = await this.db.query.document.findFirst({
-        where: eq(document.citationId, citation),
-      });
+      // Any spelling of the citation counts (citation-equivalence.ts): congbao
+      // writes "4/2023/NĐ-CP" where vanban.chinhphu.vn writes "04/2023/NĐ-CP".
+      const byCitation =
+        await this.documentRepo.findDocumentByEquivalentCitation(citation);
       if (byCitation) {
         return {
           documentId: null,

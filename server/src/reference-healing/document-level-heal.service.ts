@@ -49,9 +49,10 @@ export class DocumentLevelHealService {
   constructor(private readonly docRepo: DocumentRepository) {}
 
   /**
-   * With `citation`, heals only references whose target_citation is exactly
-   * that citation, and 404s if no document carries it — the same
-   * exact-match semantics Stage C used when it first failed to resolve them.
+   * With `citation`, heals only references whose target_citation is that
+   * citation or an equivalent spelling of it ("04/2023/NĐ-CP" for a stored
+   * "4/2023/NĐ-CP" — citation-equivalence.ts), and 404s if no document
+   * carries it — the same matching Stage C uses to resolve a target.
    * Without it, sweeps every healable dangling row.
    */
   async heal(citation?: string): Promise<DocumentLevelHealResult> {

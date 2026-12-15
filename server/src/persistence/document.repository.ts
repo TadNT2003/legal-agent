@@ -25,6 +25,10 @@ import type {
 } from '../crawl/vbpl-document.interface';
 import { extractVbplInternalId, parseVbplDate } from '../crawl/vbpl.parser';
 import { foldDiacritics } from '../utils/text-normalize.util';
+import {
+  citationVariants,
+  pickEquivalentCitationRow,
+} from './citation-equivalence';
 import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, issuingBody, documentReference } from './schema';
 import { documentNode } from './schema/document-node.schema';
@@ -214,12 +218,36 @@ export class DocumentRepository {
     return new DocumentRepository(tx);
   }
 
+  /**
+   * Matches across spellings of one citation ("04/2023/NĐ-CP" finds the
+   * stored "4/2023/NĐ-CP") — see citation-equivalence.ts. Stage C's target
+   * resolution and Stage D1's heal both go through here.
+   */
   async findDocumentIdByCitation(citation: string): Promise<string | null> {
-    const row = await this.db.query.document.findFirst({
-      where: eq(document.citationId, citation),
-      columns: { id: true },
+    return (await this.findDocumentByEquivalentCitation(citation))?.id ?? null;
+  }
+
+  /**
+   * The stored document whose citation is `citation` or an equivalent
+   * spelling of it (citation-equivalence.ts), preferring the exact spelling.
+   * Also backs the "already indexed under this citation" guards, so a second
+   * source can't add the same document under another spelling.
+   */
+  async findDocumentByEquivalentCitation(citation: string): Promise<{
+    id: string;
+    citationId: string;
+    documentType: string;
+    status: (typeof document.$inferSelect)['status'];
+  } | null> {
+    const variants = citationVariants(citation);
+    const rows = await this.db.query.document.findMany({
+      where: inArray(
+        document.citationId,
+        variants.map((v) => v.citation),
+      ),
+      columns: { id: true, citationId: true, documentType: true, status: true },
     });
-    return row?.id ?? null;
+    return pickEquivalentCitationRow(variants, rows);
   }
 
   /**
@@ -354,10 +382,7 @@ export class DocumentRepository {
    * the content-version no-op," not citation-identity integrity).
    */
   async checkCitationGate(citation: string): Promise<CitationGateResult> {
-    const existing = await this.db.query.document.findFirst({
-      where: eq(document.citationId, citation),
-      columns: { id: true, status: true },
-    });
+    const existing = await this.findDocumentByEquivalentCitation(citation);
     if (
       !existing ||
       existing.status === null ||
@@ -591,10 +616,16 @@ export class DocumentRepository {
   async findDanglingByTargetCitation(
     targetCitation?: string,
   ): Promise<DanglingReferenceRow[]> {
+    // A targeted scan covers every spelling of the citation; callers still
+    // resolve each row through findDocumentIdByCitation, which applies the
+    // Pháp-lệnh-only restriction (citation-equivalence.ts).
     const conditions = [
       isNull(documentReference.targetDocumentId),
       targetCitation
-        ? eq(documentReference.targetCitation, targetCitation)
+        ? inArray(
+            documentReference.targetCitation,
+            citationVariants(targetCitation).map((v) => v.citation),
+          )
         : isNotNull(documentReference.targetCitation),
     ];
     return this.db

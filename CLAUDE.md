@@ -143,6 +143,7 @@ Drizzle schema (`schema/*.schema.ts`), `db.module.ts` (uses the `postgresConfig`
 - `resolveOrCreateIssuingBody`
 - `insertLlmReference`
 - `findDanglingByTargetCitation`/`resolveDanglingReferenceTarget`/`listDanglingReferences` (Stage D1)
+- `findDocumentIdByCitation`/`findDocumentByEquivalentCitation`: match across spellings of one citation (`4/2023` ↔ `04/2023`, `PL-` ↔ bare `UBTVQH` for a Pháp lệnh; `citation-equivalence.ts`, flagged-documents §35). Stored citations keep the source's own spelling, so never compare `citation_id` with `eq()` in new code
 - read/search/delete methods used by `retrieve/`
 
 `document-node.repository.ts`'s `syncNodes()` deletes and reinserts a document's whole tree, skipped when content is unchanged and nodes already exist. It accepts a minimal `DocumentTextSource { fullText }`, so every source can feed it. Full text is also kept flat in `document.raw_source` (jsonb). `migrations/` and `drizzle.config.ts` (server root) point at `./src/persistence/...`.

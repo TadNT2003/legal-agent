@@ -336,6 +336,24 @@ describe('CongbaoDocumentRepository (SQLite integration)', () => {
       expect(count.cnt).toBe(1);
     });
 
+    it('skips when another source holds the citation under another spelling (§35)', async () => {
+      sqlite.exec(
+        `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'CHÍNH PHỦ', 5, 'national')`,
+      );
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version, raw_source) VALUES ('doc-vanban', '04/2023/NĐ-CP', 'Existing from vanban', 'Nghị định', 'ib-1', '2023-02-13', 'v1', '{"sourceUrl":"https://vanban.chinhphu.vn/other-url"}')`,
+      );
+      const parsed = makeParsed();
+
+      const result = await repo.upsertDocument({
+        ...parsed,
+        attributes: { ...parsed.attributes, citation: '4/2023/NĐ-CP' },
+      });
+
+      expect(result.documentId).toBeNull();
+      expect(result.skippedReason).toMatch(/doc-vanban/);
+    });
+
     it('re-writes the row when force=true even though content_version is unchanged', async () => {
       const first = await repo.upsertDocument(makeParsed());
       const second = await repo.upsertDocument(makeParsed(), true);

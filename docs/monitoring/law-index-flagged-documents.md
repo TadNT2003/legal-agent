@@ -578,6 +578,27 @@ Regression tests: `document-processor-handoff-queue.service.spec.ts` → "takes 
 
 Regression tests: `document-node.parser.spec.ts` → "headings end at a Unicode word boundary (§34)"; `document-sync-cascade.service.spec.ts` → "still tries vanban.chinhphu.vn when congbao's text is rejected at Gate 3" and "returns congbao's Gate 3 reject, not not_found, when vanban.chinhphu.vn misses too"; `congbao-crawl.service.spec.ts` (Gate 3 test asserts `rejectedAtGate3`).
 
+### 35. One citation, several spellings: exact-match lookups miss "4/2023" vs "04/2023" and `PL-` vs bare `UBTVQH`
+
+|                         |                                                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Resolved 2026-12-15 (code, deployed to the test stack)                                                                               |
+| **Found**         | 2026-12-14, the 200-citation congbao re-run: requested `04/2023/NĐ-CP` was stored as `4/2023/NĐ-CP`, and `15/2011/PL-UBTVQH12` as `15/2011/UBTVQH12` |
+| **Docs affected** | Test stack: 2 stored citations differ from the requested spelling (`4/2023/NĐ-CP`, `15/2011/UBTVQH12`); any future reference written the other way |
+| **DB impact**     | None measured yet: 0 of the 1,374 document-level dangling references used another spelling of a stored citation                       |
+
+**Not a congbao bug.** congbao stores the number the document itself prints: its text reads "Số: 4/2023/NĐ-CP" and "Pháp lệnh số: 15/2011/UBTVQH12". The other spellings come from vanban.chinhphu.vn (which wrote the candidate list), from citing documents, and from the LLM. vanban itself is inconsistent: its manifest has 42 single-digit numbers (including `4/2023/NĐ-CP`) against ~3,000 zero-padded ones, and writes Pháp lệnh with `PL-` up to the 12th term (2009) and without it from the 13th (2012). So rewriting stored citations to one "canonical" form would replace an authentic spelling with a guess.
+
+**What broke.** Every lookup by citation was an exact string match: Stage C's target resolution and the D1 heal (`findDocumentIdByCitation`), the targeted D1 scan (`findDanglingByTargetCitation`), Gate 0 (`checkCitationGate`), and the congbao/vanban "already indexed under this citation" guards. A reference to `04/2023/NĐ-CP` could never resolve to the stored `4/2023/NĐ-CP`, `PATCH /reference-healing/document-level {"citation":"04/2023/NĐ-CP"}` returned 404, and a second source could store the same document again under its own spelling.
+
+**Fix.** New pure `persistence/citation-equivalence.ts`: `citationVariants` lists a citation's equivalent spellings: the number with and without a leading zero (single digits only), `TTg`/`TTG`, and `PL-` added or dropped before a year-bearing `UBTVQH{term}`. The lookups above now match any variant, preferring the exact one (`pickEquivalentCitationRow`). Year-bearing Nghị quyết of UBTVQH share the bare `N/YYYY/UBTVQH{term}` shape, so a `PL-` variant only matches a stored row whose `document_type` is Pháp lệnh. Stored citations are unchanged. The year-less `833/NQ-UBTVQH14` ↔ `833/2019/UBTVQH14` spelling (congbao listings) is not covered, since the year can't be derived from the year-less form.
+
+**Not changed:** vbpl.vn's own collision guard in `DocumentRepository.upsertDocument` is still exact-match, because its collision path renames the citation with a vbpl internal id, and that leg can't be exercised from the evaluation environment (WAF). The old `SyncService` heal (`PATCH /sync/refs/*`) is also still exact-match; prefer `reference-healing/`.
+
+**Applied to the test stack:** image rebuilt and server recreated. `PATCH /reference-healing/document-level` with `04/2023/NĐ-CP` and `15/2011/PL-UBTVQH12` now returns 200 (both were 404); `653/2019/PL-UBTVQH14` (a Nghị quyết) still 404s as intended. The full D1 heal healed 0, matching the measurement above: no document in this corpus cites these two the other way yet.
+
+Regression tests: `citation-equivalence.spec.ts`; `document.repository.integration.spec.ts` → `findDocumentIdByCitation` (another spelling, exact preferred, `PL-` only onto a Pháp lệnh) and `findDanglingByTargetCitation`; `congbao-document.repository.spec.ts` → "skips when another source holds the citation under another spelling (§35)".
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through
