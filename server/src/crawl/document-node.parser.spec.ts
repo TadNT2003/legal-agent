@@ -1846,3 +1846,99 @@ describe('parseDocumentBody — headings end at a Unicode word boundary (§34)',
     expect(tree[0].children[0].children[0].nodeType).toBe('muc');
   });
 });
+
+describe('parseDocumentBody — amounts and tabs at a Khoản-shaped line start (§38, §39)', () => {
+  const khoanOf = (text: string) => parseDocumentBody(text)[0].children;
+
+  it('does not open a Khoản on a wrapped amount, and keeps the following Điểm under the real Khoản (03/2022/NĐ-CP)', () => {
+    const khoan = khoanOf(
+      [
+        'Điều 5. Thẩm quyền xử phạt của Ủy ban nhân dân',
+        '1. Chủ tịch Ủy ban nhân dân cấp xã có quyền phạt cảnh cáo.',
+        '2. Chủ tịch Ủy ban nhân dân cấp huyện có quyền:',
+        'a) Phạt cảnh cáo;',
+        'b) Phạt tiền đến 25.000.000 đồng đối với lĩnh vực phòng, chống thiên tai;',
+        '100.000.000 đồng đối với lĩnh vực thủy lợi; 50.000.000 đồng đối với lĩnh vực đê điều;',
+        'c) Tước quyền sử dụng giấy phép có thời hạn;',
+      ].join('\n'),
+    );
+
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1', '2']);
+    expect(khoan[1].children.map((d) => d.ordinal)).toEqual(['a', 'b', 'c']);
+    expect(khoan[1].children[1].textContent).toContain(
+      '100.000.000 đồng đối với lĩnh vực thủy lợi',
+    );
+  });
+
+  it.each([
+    '1.000.000.000 m3, trừ hồ chứa quy định tại điểm c khoản 1 Điều này;', // 62/2025/NĐ-CP
+    '10.000.000 đồng:', // 99/2020/NĐ-CP
+    '5.000 người trở lên;',
+  ])('reads "%s" as text, whatever its unit', (line) => {
+    const khoan = khoanOf(
+      ['Điều 1. Quy mô', '1. Dung tích từ 3.000.000 đến dưới', line].join('\n'),
+    );
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1']);
+    expect(khoan[0].textContent).toContain(line);
+  });
+
+  it('still opens a Khoản whose text starts with a number or has no space after the period', () => {
+    const khoan = khoanOf(
+      [
+        'Điều 1. Thời hạn',
+        '1. 100.000 đồng đối với mỗi giấy phép.',
+        '2.Thời hạn là 30 ngày.',
+        '3. 2025 là năm bắt đầu áp dụng.',
+      ].join('\n'),
+    );
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1', '2', '3']);
+  });
+
+  it('opens a Khoản with a tab after its marker (18/2015/NĐ-CP, 01/2022/UBTVQH15)', () => {
+    const khoan = khoanOf(
+      [
+        'Điều 3. Lập quy hoạch bảo vệ môi trường',
+        '1. \tQuy hoạch bảo vệ môi trường được lập phù hợp với quy hoạch phát triển',
+        'kinh tế - xã hội.',
+        '2. \tPhiên họp được tổ chức trực tiếp hoặc trực tuyến.',
+      ].join('\n'),
+    );
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1', '2']);
+    expect(khoan[0].textContent).toMatch(/^Quy hoạch bảo vệ môi trường/);
+  });
+
+  it('opens a Khoản whose words are separated by justification tabs (29/2021/NĐ-CP, 119/2013/NĐ-CP)', () => {
+    const khoan = khoanOf(
+      [
+        'Điều 38. Vi phạm',
+        '1. Phạt cảnh cáo.',
+        '2. Phạt tiền từ 15.000.000 \tđồng \tđến 20.000.000 \tđồng \tđối với cơ sở khảo',
+        'nghiệm.',
+        '3. Hội \tđồng \tthẩm \tđịnh \tnhà \tnước \tthẩm \tđịnh',
+      ].join('\n'),
+    );
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1', '2', '3']);
+  });
+
+  it.each([
+    [
+      'a decimal code (95/2025/QH15)',
+      '2.2 \tPhí sát hạch lái tàu \tBộ Tài chính',
+    ],
+    ['number columns (58/2015/QĐ-TTg)', '2. Máy in \t01 chiếc \t7'],
+    [
+      'number columns after a tabbed marker',
+      '2.\tĐất lâm nghiệp\t165.106,51\t62,21',
+    ],
+    ['a single text column', '2. Máy in \tchiếc'],
+    ['a form blank (79/2023/NĐ-CP)', '2. Số đơn \t..............'],
+    ['an ordinal that does not follow the last Khoản', '7. \tĐất ở'],
+    ['a repeated ordinal', '1. \tĐất ở'],
+  ])('still reads a tabbed table row as text: %s', (_shape, line) => {
+    const khoan = khoanOf(
+      ['Điều 1. Danh mục', '1. Danh mục gồm:', line].join('\n'),
+    );
+    expect(khoan.map((k) => k.ordinal)).toEqual(['1']);
+    expect(khoan[0].textContent).toContain(line);
+  });
+});

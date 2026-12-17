@@ -267,6 +267,14 @@ phải model làm cho kết quả tái lập được.
    Nó không cần một pipeline chạy theo từng cửa sổ trên cả corpus.
 4. Dùng softdream. qwen chậm hơn và không tốt hơn.
 
+## Cập nhật 2026-12-17: đã sửa cả hai lỗi rule
+
+Sửa trong `document-node.parser.ts` (flagged-documents §38 và §39). Trên 175 full text
+đã lưu, parser bỏ 38 khoản giả ở 5 văn bản và mở thêm 9 khoản thật ở 6 văn bản. Con số
+này lớn hơn mức 33 khoản ở 3 văn bản nêu trên, vì phép đếm ở đây bỏ sót các khoản giả
+trùng số với khoản khác (lưu thành "1_2") và chạy trên text đã chuẩn hóa lại. Các số
+liệu "rule" trong báo cáo này là trước khi sửa.
+
 ## Chạy lại
 
 Xem `README.md`. Các con số ở trên lấy từ:

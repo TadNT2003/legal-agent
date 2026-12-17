@@ -66,11 +66,13 @@ Cả 2 dạng dấu chấm và dấu gạch ngang đều được chấp nhận,
 | | |
 | --- | --- |
 | **Trạng thái** | ✅ Đã xử lý |
-| **Hàm** | `looksLikeTableFragment`, `document-node.parser.ts:138` |
+| **Hàm** | `looksLikeTableFragment`, `document-node.parser.ts` |
 | **Ví dụ** | `17/2006/NQ-CP`; `20/2006/NQ-CP` — "1.1.1[tab]Đất trồng cây hàng năm[tab]58.745,60[tab]..." |
 | **Lịch sử** | [`law-index-flagged-documents.md` §12b](law-index-flagged-documents.md#12-duplicate-document_node-paths--phase-0-of-the-opensearch-projector-plan-three-distinct-causes) |
 
 Các bảng dữ liệu nhúng (thống kê sử dụng đất, khung thuế, biểu thuế) bị cào phẳng thành text thường, và các ô số của chúng ("3.451" - dấu chấm phân cách hàng nghìn kiểu Việt Nam) hoặc mã phân loại thập phân ("1.2.2") khớp với dạng "<số>." của `KHOAN_PATTERN`. Nhận diện qua 2 dấu hiệu: có kí tự tab trong dòng (văn bản pháp luật tiếng Việt cào từ nguồn này không bao giờ phân cách bằng tab), hoặc phần còn lại sau khi khớp `KHOAN_PATTERN` chỉ toàn chữ số/dấu chấm phẩy. Có 1 trong 2 dấu hiệu này thì dòng đó bị ẩn thành text thường trên node đang mở, thay vì mở ra 1 Khoản giả.
+
+Đã điều chỉnh cho text PDF của congbao ([§38/§39](law-index-flagged-documents.md#38-a-wrapped-amount-at-a-line-start-100000000-đồng--read-as-khoản-100)): dòng bắt đầu bằng nhóm hàng nghìn ("100.000.000 đồng đối với …") bị ẩn kể cả khi sau số còn có chữ; còn dòng có tab vẫn mở Khoản nếu `isTabbedKhoanProse` thấy ký hiệu "N. " đúng số thứ tự kế tiếp và các tab trông giống tab căn đều chữ, không phải cột bảng.
 
 Xác nhận thực tế trên `20/2006/NQ-CP`, Điều 1 và Điều 2: 1 bảng phân loại đất lồng tới 4 cấp ("2.2.4.10") bị ẩn hoàn toàn, không có node giả nào đụng nhau — nhưng toàn bộ bảng (riêng Điều 1 đã có 4 bảng con khác nhau) sụp thành 1 khối text không phân biệt được, không khôi phục lại được cấu trúc cột/hàng. Cùng văn bản này còn có 1 lỗi cào dữ liệu thật, độc lập với parser: dòng 693 ghi "hứ tự" thay vì "Thứ tự" (mất chữ "T" đầu), xác nhận việc làm phẳng bảng của vbpl.vn không nhất quán ngay trong cùng 1 văn bản — 1 bảng cào ra dạng mỗi dòng 1 hàng phân cách bằng tab, bảng kế tiếp lại ra dạng mỗi dòng 1 ô, không có tab nào cả.
 

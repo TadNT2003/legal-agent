@@ -162,8 +162,50 @@ const DIEM_PATTERN = /^([a-zđ])\)\s*(.*)$/iu;
 // to wrap a table in `<table>` and the flattening slipped through
 // normalization. Removing it would re-expose path (a) to the original §12b
 // fake-Khoản bug.
-function looksLikeTableFragment(line: string, khoanRemainder: string): boolean {
-  return line.includes('\t') || /^[\d.,]+$/.test(khoanRemainder.trim());
+//
+// Two refinements for congbao's PDF text layer, which both came up on real
+// documents of the test stack:
+// - §38: an amount that wraps to the start of a line ("100.000.000 đồng đối
+//   với …", "1.000.000.000 m3, trừ …") has text after the number, so the
+//   digits-only check missed it and it opened a fake "Khoản 100" that also
+//   took the Điểm after it. WRAPPED_AMOUNT_LINE matches the thousands groups
+//   themselves, whatever unit follows.
+// - §39: that text layer also writes tabs in ordinary prose — after the
+//   marker ("1. \tQuy hoạch …") and between the words of a justified line —
+//   so a tab alone no longer means a table row; see isTabbedKhoanProse.
+const WRAPPED_AMOUNT_LINE = /^\d{1,3}(?:\.\d{3})+(?!\d)/u;
+
+function looksLikeTableFragment(
+  line: string,
+  khoanRemainder: string,
+  lastKhoanOrdinal: number,
+): boolean {
+  if (WRAPPED_AMOUNT_LINE.test(line)) return true;
+  if (/^[\d.,]+$/.test(khoanRemainder.trim())) return true;
+  return line.includes('\t') && !isTabbedKhoanProse(line, lastKhoanOrdinal);
+}
+
+/**
+ * True when a tabbed "N. …" line is a real Khoản rather than a flattened
+ * table row (§39). Deliberately strict, since a wrong "yes" opens a fake
+ * Khoản: the line must carry a plain "N. " marker (not a decimal code such
+ * as "3.2"), N must directly follow the open Điều's last Khoản, the text
+ * must start with a capital, and any tabs left after the marker must look
+ * like justification — at least two, most of them before a lower-case word
+ * ("15.000.000 \tđồng \tđến 20.000.000 \tđồng") — not like columns
+ * ("Máy in \t01 chiếc \t7").
+ */
+function isTabbedKhoanProse(line: string, lastKhoanOrdinal: number): boolean {
+  const match = line.match(/^(\d+)\.\s+(\p{Lu}.*)$/u);
+  if (!match || Number(match[1]) !== lastKhoanOrdinal + 1) return false;
+  const cells = match[2]
+    .split('\t')
+    .slice(1)
+    .map((cell) => cell.trim())
+    .filter((cell) => cell.length > 0);
+  if (cells.length === 0) return true;
+  const lowerCase = cells.filter((cell) => /^\p{Ll}/u.test(cell)).length;
+  return lowerCase >= 2 && lowerCase * 2 > cells.length;
 }
 // The ordinal ends at `(?![\p{L}\p{N}])`, not `\b` (see CAN_CU_PATTERN
 // below): JS's `\b` is ASCII-only, so it matched between the "V" and "Ă" of
@@ -841,6 +883,15 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     );
   };
 
+  /** Number of the last Khoản under the open Điều ("2a" counts as 2), or 0. */
+  const lastKhoanOrdinal = (): number => {
+    let depth = stack.length;
+    while (depth > 0 && stack[depth - 1].level >= LEVEL.khoan) depth--;
+    const siblings = depth > 0 ? stack[depth - 1].node.children : [];
+    const last = siblings.filter((s) => s.nodeType === 'khoan').pop();
+    return last ? parseInt(last.ordinal, 10) : 0;
+  };
+
   /** Opens a Phụ lục node from an explicit PHU_LUC_PATTERN match. Returns the number of extra lines resolveHeading consumed, for the caller to advance `i` by. */
   const openPhuLucFromMatch = (
     match: RegExpMatchArray,
@@ -1265,7 +1316,10 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       stackTopLevel === LEVEL.diem
     ) {
       const khoanMatch = line.match(KHOAN_PATTERN);
-      if (khoanMatch && looksLikeTableFragment(line, khoanMatch[3])) {
+      if (
+        khoanMatch &&
+        looksLikeTableFragment(line, khoanMatch[3], lastKhoanOrdinal())
+      ) {
         const current = stack[stack.length - 1]?.node;
         if (current) appendText(current, line);
         continue;

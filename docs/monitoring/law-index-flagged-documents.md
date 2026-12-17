@@ -677,6 +677,44 @@ Regression tests: `legal-text-normalizer.spec.ts`, which uses real line pairs fr
 
 Next step: look at one live document page (51/2014/QH13) before choosing a fix. The marker itself is an easy detector: a text ending in "(Xem tiếp Công báo số …)" should at least be logged, not stored as complete.
 
+### 38. A wrapped amount at a line start ("100.000.000 đồng …") read as Khoản 100
+
+|                         |                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | 🟡 Fixed in code 2026-12-17, **not yet applied to the test stack** (the stored trees are still the old ones)                                          |
+| **Found**         | 2026-12-15, by the LLM text-preprocessing sandbox (`sandbox/llm-text-preprocess/REPORT.md`)                                                          |
+| **Docs affected** | 5 of the 175 full-text documents on the test stack, all congbao PDF: 03/2022/NĐ-CP (18 fake Khoản), 99/2020/NĐ-CP (14), 38/2024/NĐ-CP (4), 42/2026/NĐ-CP (1), 62/2025/NĐ-CP (1) |
+| **DB impact**     | 38 fake `khoan` nodes. The Điểm after each one hang under it instead of under the real Khoản, and the amount loses its first digits ("000.000 đồng …") |
+
+**Root cause.** congbao's PDF text keeps printed line breaks. When one falls before an amount, the line starts "100.000.000 đồng đối với …", "1.000.000.000 m3, trừ …" or "1.000 kg đến dưới …". `KHOAN_PATTERN` allows no space after the period, so it reads Khoản "100" with the text "000.000 đồng …". §12b's check only rejects a remainder made of digits and punctuation alone, and here a unit follows. The reflow doesn't rejoin these lines when the previous one ends in ";" or contains a tab.
+
+**Fix.** `WRAPPED_AMOUNT_LINE` in `looksLikeTableFragment` (`document-node.parser.ts`): a line that starts with thousands groups (`^\d{1,3}(\.\d{3})+`, no further digit) never opens a Khoản, whatever unit follows. The line becomes text on the open node. "1. 100.000 đồng …" and "2.Thời hạn …" still open normally.
+
+### 39. A real Khoản with a tab in its line taken for a flattened table row
+
+|                         |                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | 🟡 Fixed in code 2026-12-17, **not yet applied to the test stack**                                                                                    |
+| **Found**         | 2026-12-15, by the same sandbox                                                                                                                       |
+| **Docs affected** | 6 of the 175: 01/2022/UBTVQH15 (4 Khoản), 119/2013/NĐ-CP, 18/2015/NĐ-CP, 258/2025/NĐ-CP, 29/2021/NĐ-CP, 302/2025/NĐ-CP (1 each)                    |
+| **DB impact**     | 9 missing `khoan` nodes. Their text sits on the Điều or on the previous Khoản, and their Điểm hang under the wrong Khoản or are missing              |
+
+**Root cause.** §12b treats any tab as a table row, which holds for vbpl.vn's text. congbao's PDF text layer also writes tabs in prose: after the marker ("1. \tQuy hoạch bảo vệ môi trường …") and between the words of a justified line ("4. Hội \tđồng \tthẩm \tđịnh …").
+
+**Fix.** `isTabbedKhoanProse` lets a tabbed line open a Khoản only when all of these hold:
+- it has a plain "N. " marker, not a decimal code ("3.2 \tPhí sát hạch …");
+- N directly follows the last Khoản of the open Điều;
+- the text starts with a capital;
+- any tabs after the marker look like justification: at least two, most of them before a lower-case word. Columns ("Máy in \t01 chiếc \t7") don't pass.
+
+Dropping the tab check altogether was not an option: 260 of the 270 tabbed Khoản-shaped lines on the test stack are in annexes, mostly table rows. A justified Khoản with only one tab between its words, or with mostly numbers after its tabs, is still read as text.
+
+**Measured for §38 and §39 together** (the 175 stored full texts, old parser vs new): 11 trees change; `khoan` 15,194 → 15,165 (−38 fake, +9 real); Điều, Chương, Mục and Phụ lục counts are unchanged. Every Khoản added or removed was read by hand.
+
+Regression tests: `document-node.parser.spec.ts`, "parseDocumentBody — amounts and tabs at a Khoản-shaped line start (§38, §39)".
+
+**To apply:** `POST /sync/nodes/rebuild` on the 11 documents named in the two tables. It re-runs Stage C. Seven of them (03/2022, 18/2015, 258/2025, 38/2024, 42/2026, 62/2025, 99/2020) are also on §36's list of 30, so one pass over 34 documents applies all three fixes.
+
 ---
 
 ## Network / environment reachability — which hosts vbpl.vn's own WAF actually lets through

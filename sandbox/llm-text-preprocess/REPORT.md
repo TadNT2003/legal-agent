@@ -269,6 +269,14 @@ output reproducible.
    It does not need a per-window pipeline over the whole corpus.
 4. Use softdream. qwen is slower and was not better.
 
+## Update 2026-12-17: both rule bugs fixed
+
+Fixed in `document-node.parser.ts` (flagged-documents §38 and §39). On the 175 stored
+full texts the parser drops 38 fake khoản in 5 documents and opens 9 real ones in 6.
+That is more than the 33 in 3 documents above, because the count here missed fake
+khoản with a number another khoản already had (stored as "1_2") and ran on re-normalized
+text. The "rules" numbers in this report are from before the fix.
+
 ## Reproduce
 
 See `README.md`. The numbers above come from:

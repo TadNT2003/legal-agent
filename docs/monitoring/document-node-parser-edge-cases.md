@@ -67,11 +67,13 @@ Both the period and hyphen forms are accepted, but the hyphen alternative requir
 | | |
 | --- | --- |
 | **Status** | ✅ Handled |
-| **Function** | `looksLikeTableFragment`, `document-node.parser.ts:138` |
+| **Function** | `looksLikeTableFragment`, `document-node.parser.ts` |
 | **Example** | `17/2006/NQ-CP`; `20/2006/NQ-CP` — `"1.1.1\tĐất trồng cây hàng năm\t58.745,60\t..."` |
 | **History** | [`law-index-flagged-documents.md` §12b](law-index-flagged-documents.md#12-duplicate-document_node-paths--phase-0-of-the-opensearch-projector-plan-three-distinct-causes) |
 
 Embedded data tables (land-use statistics, tax brackets, tariff schedules) get flattened to plain text by the vbpl.vn scrape, and their numeric cells (`"3.451"`, Vietnamese thousands-separator) or decimal codes (`"1.2.2"`) match `KHOAN_PATTERN`'s `<digits>.` shape. Detected two ways: a raw tab character in the line (real Vietnamese prose from this source is never tab-separated), or a `KHOAN_PATTERN` match whose captured remainder is pure digits/punctuation. Either signature suppresses the line into inert body text on the currently-open node rather than opening a fake Khoản.
+
+Refined for congbao's PDF text layer ([§38/§39](law-index-flagged-documents.md#38-a-wrapped-amount-at-a-line-start-100000000-đồng--read-as-khoản-100)): a line starting with thousands groups (`"100.000.000 đồng đối với …"`) is suppressed even with text after the number, and a tabbed line still opens a Khoản when `isTabbedKhoanProse` finds a plain `"N. "` marker that is next in order and tabs that look like justification, not columns.
 
 Confirmed live on `20/2006/NQ-CP`, `Điều 1` and `Điều 2`: a land-use-classification table nested up to 4 levels deep (`2.2.4.10`) gets fully suppressed with zero fake-node collisions — but the entire table (4 separate sub-tables in `Điều 1` alone) collapses into one undifferentiated text blob with no column/row structure recoverable. Same document also has a real scrape-corruption artifact independent of this parser: line 693 reads `"hứ tự"` instead of `"Thứ tự"` (missing the leading `T`), confirming vbpl.vn's own flattening is inconsistent even within one document — one table scrapes as tab-separated single-line rows, the next as one cell per line with no tabs at all.
 

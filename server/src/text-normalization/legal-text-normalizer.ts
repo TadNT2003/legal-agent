@@ -325,8 +325,9 @@ export function joinWrappedReferences(lines: string[]): {
 //   "______" rule line);
 // - neither line contains a tab: the PDF text layer writes one between
 //   columns (the two-column letterhead, "Mẫu số 01 \tĐơn …" annex lists) and
-//   between the words of a fully-justified line, and the parser reads a
-//   tabbed line as a flattened table row (looksLikeTableFragment) — joined
+//   between the words of a fully-justified line, and the parser reads most
+//   tabbed lines as a flattened table row (looksLikeTableFragment; §39 lets
+//   only a strict "next Khoản" shape through) — joined
 //   onto a Khoản's first line, it turned the whole Khoản into inert text
 //   (172/2025/NĐ-CP Điều 29 khoản 2, 653/2019/UBTVQH14 Điều 3 khoản 3);
 // - neither line is all upper-case (headings, the national motto block,
