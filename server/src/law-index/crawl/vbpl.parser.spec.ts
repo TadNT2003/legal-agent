@@ -4,6 +4,7 @@ import {
   extractRscJsonPayload,
   normalizeCitation,
   parseAttributes,
+  isConsolidatedDocumentType,
   parseRelations,
   parseVbplDate,
   parseVbplPage,
@@ -145,6 +146,18 @@ describe('normalizeCitation', () => {
   });
 });
 
+describe('isConsolidatedDocumentType', () => {
+  it('detects "Văn bản hợp nhất" regardless of case and padding', () => {
+    expect(isConsolidatedDocumentType('Văn bản hợp nhất')).toBe(true);
+    expect(isConsolidatedDocumentType('  VĂN BẢN HỢP NHẤT ')).toBe(true);
+  });
+
+  it('does not match ordinary document types', () => {
+    expect(isConsolidatedDocumentType('Thông tư')).toBe(false);
+    expect(isConsolidatedDocumentType('Luật')).toBe(false);
+  });
+});
+
 describe('parseRelations', () => {
   it('maps an outbound relation with a resolvable citation', () => {
     const raw: RawRelationSection[] = [
@@ -178,6 +191,33 @@ describe('parseRelations', () => {
       thisDocIsSource: true,
     });
   });
+
+  it.each([
+    ['Văn bản bị tác động hiệu lực một phần (3)', 'amends', true],
+    ['Văn bản bị tác động hiệu lực toàn bộ (1)', 'repeals', true],
+    ['Văn bản quy định về việc hết hiệu lực một phần (1)', 'amends', false],
+    ['Văn bản quy định về việc hết hiệu lực toàn bộ (1)', 'repeals', false],
+  ])(
+    'maps the validity-effect category "%s" to %s (thisDocIsSource=%s)',
+    (categoryLabel, referenceType, thisDocIsSource) => {
+      const raw: RawRelationSection[] = [
+        {
+          categoryLabel,
+          entries: ['Luật Trưng mua, trưng dụng tài sản số 15/2008/QH12'],
+        },
+      ];
+      const { relations } = parseRelations(raw);
+      expect(relations).toEqual([
+        {
+          referenceType,
+          changeType: null,
+          thisDocIsSource,
+          otherDocRawText: 'Luật Trưng mua, trưng dụng tài sản số 15/2008/QH12',
+          otherDocCitation: '15/2008/QH12',
+        },
+      ]);
+    },
+  );
 
   it('skips categories whose only entry is the "--" empty-state placeholder', () => {
     const raw: RawRelationSection[] = [
