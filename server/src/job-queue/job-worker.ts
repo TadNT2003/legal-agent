@@ -10,6 +10,7 @@ import type { ConfigType } from '@nestjs/config';
 import { Job, Worker } from 'bullmq';
 import { jobQueueConfig } from './job-queue.config';
 import { CrawlService } from '../crawl/crawl.service';
+import { DocumentSyncCascadeService } from '../crawl/document-sync-cascade.service';
 import type { JobPayload, JobProgress, JobRunResult } from './job-types';
 
 /**
@@ -35,6 +36,8 @@ export class JobWorkerService implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigType<typeof jobQueueConfig>,
     @Inject(forwardRef(() => CrawlService))
     private readonly crawlService: CrawlService,
+    @Inject(forwardRef(() => DocumentSyncCascadeService))
+    private readonly cascadeService: DocumentSyncCascadeService,
   ) {}
 
   onModuleInit(): void {
@@ -96,6 +99,10 @@ export class JobWorkerService implements OnModuleInit, OnModuleDestroy {
         );
       case 'searchAndSync':
         return this.crawlService.searchAndSyncDocuments(payload.filters, {
+          onProgress,
+        });
+      case 'cascadeSyncBatch':
+        return this.cascadeService.syncByCitationsBatch(payload.citations, {
           onProgress,
         });
       default: {

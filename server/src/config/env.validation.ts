@@ -42,6 +42,7 @@ export const envValidationSchema = Joi.object({
   LAWS_DOWNLOAD_DIR: Joi.string().default('../laws'),
 
   VBPL_BASE_URL: Joi.string().uri().default('https://vbpl.vn'),
+  CONGBAO_BASE_URL: Joi.string().uri().default('https://congbao.chinhphu.vn'),
   LAW_INDEX_MAX_TIER: Joi.number().min(1).max(14).default(9),
   LAW_INDEX_REQUEST_DELAY_MS: Joi.number().default(1000),
   LAW_INDEX_HEADLESS: Joi.boolean().default(true),
@@ -50,4 +51,14 @@ export const envValidationSchema = Joi.object({
   REDIS_HOST: Joi.string().default('localhost'),
   REDIS_PORT: Joi.number().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
+
+  // --- Stage A pipeline event log (server/src/pipeline-log/) ---
+  PIPELINE_LOG_DIR: Joi.string().default('../log'),
+
+  // --- document-processor service (server/src/text-extraction/) ---
+  DOCUMENT_PROCESSOR_BASE_URL: Joi.string().uri().default('http://localhost:8000'),
+  DOCUMENT_PROCESSOR_TIMEOUT_MS: Joi.number().default(600000),
+  DOCUMENT_PROCESSOR_POLL_INTERVAL_MS: Joi.number().default(5000),
+  DOCUMENT_PROCESSOR_TEMP_DIR: Joi.string().default('../temp'),
+  DOCUMENT_PROCESSOR_WORKER_CONCURRENCY: Joi.number().min(1).default(2),
 });

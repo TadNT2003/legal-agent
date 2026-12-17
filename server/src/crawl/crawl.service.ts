@@ -1,14 +1,29 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
 import { parseVbplPage, parseVbplSearchPage } from './vbpl.parser';
+import {
+  detectDuplicateOrdinals,
+  parseDocumentBody,
+} from './document-node.parser';
 import type {
+  ParsedVbplDocument,
   VbplSearchFilters,
   VbplSearchResult,
   VbplSearchResultItem,
 } from './vbpl-document.interface';
+import {
+  DOCUMENT_TEXT_EXTRACTOR,
+  type DocumentTextExtractor,
+} from './document-text-extractor';
 import { DocumentRepository } from '../persistence/document.repository';
-import { DocumentNodeRepository } from '../persistence/document-node.repository';
+import {
+  DocumentNodeRepository,
+  NodeSyncRejectedError,
+} from '../persistence/document-node.repository';
+import { PipelineLogService } from '../pipeline-log/pipeline-log.service';
+import { DocumentDownloadService } from '../text-extraction/document-download.service';
 import type { SearchSyncDocumentsDto } from './dto/search-sync-documents.dto';
 
 export interface SyncDocumentResult {
@@ -93,11 +108,132 @@ export class CrawlService {
     private readonly client: VbplClientService,
     private readonly repo: DocumentRepository,
     private readonly nodeRepo: DocumentNodeRepository,
+    private readonly pipelineLog: PipelineLogService,
+    @Inject(DOCUMENT_TEXT_EXTRACTOR)
+    private readonly textExtractor: DocumentTextExtractor,
+    private readonly downloadService: DocumentDownloadService,
   ) {}
 
-  async syncDocument(url: string): Promise<SyncDocumentResult> {
+  /**
+   * Gate 2 (docs/proposal/scraping-pipeline-stage-a-design.md §3) — only
+   * meaningful on the vbpl.vn branch, since congbao/vanban never have a
+   * server-rendered "Nội dung" tab to trust in the first place. Decides
+   * whether to trust the scraped text as-is, or discard it and reconstruct
+   * via document-processor from the "Văn bản gốc" scanned original — 1 of 2
+   * conditions is enough:
+   *
+   *   1. dedupeOrdinal fired on a trial parse of the scraped text (a
+   *      genuine Điều/Khoản collision, not a quoted citation — see
+   *      detectDuplicateOrdinals's own doc comment for why quotes never
+   *      trip it).
+   *   2. fullText is null (no "Nội dung" tab at all) and an original
+   *      scanned document is available to fall back to.
+   *
+   * Returns `parsed` unchanged when Gate 2 doesn't trigger (the common
+   * case, and also the case where it "would" trigger but there is no
+   * original document to fall back to — nothing for document-processor to work from).
+   * Runs entirely outside any DB transaction — document-processor is a minutes-long
+   * external call, and holding a Postgres transaction open across it would
+   * be its own bug.
+   */
+  private async resolveGate2(
+    parsed: ParsedVbplDocument,
+    runId: string,
+  ): Promise<ParsedVbplDocument> {
+    const trigger = this.detectGate2Trigger(parsed);
+    if (!trigger) return parsed;
+
+    this.logger.log(
+      `Gate 2 triggered for ${parsed.sourceUrl} (${parsed.attributes.citation}): ${trigger} — falling back to document-processor`,
+    );
+    await this.pipelineLog.log({
+      citation: parsed.attributes.citation,
+      title: parsed.title,
+      source: 'vbpl.vn',
+      stage: 'gate2',
+      outcome: 'fallback_triggered',
+      reason: trigger,
+      runId,
+    });
+
+    try {
+      const localFilePaths = await this.downloadService.downloadAll(
+        parsed.attributes.citation,
+        parsed.title,
+        parsed.originalDocumentUrls,
+        this.client,
+      );
+      const extracted = await this.textExtractor.extractText({
+        citation: parsed.attributes.citation,
+        title: parsed.title,
+        sourceUrl: parsed.sourceUrl,
+        localFilePaths,
+      });
+      if (extracted.status !== 'ok') {
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'document-processor',
+          outcome: extracted.status,
+          reason: extracted.reason,
+          runId,
+        });
+        // A corrupted/no-Nội-dung-tab original isn't trusted either on
+        // reject/error — stays metadata_only, same as a genuine
+        // no-raw-file gap, rather than silently keeping the very text Gate
+        // 2 just decided not to trust.
+        return { ...parsed, fullText: null };
+      }
+      return { ...parsed, fullText: extracted.fullText };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `document-processor handoff failed for ${parsed.sourceUrl}: ${message}`,
+      );
+      await this.pipelineLog.log({
+        citation: parsed.attributes.citation,
+        title: parsed.title,
+        source: 'vbpl.vn',
+        stage: 'document-processor',
+        outcome: 'error',
+        reason: message,
+        runId,
+      });
+      return { ...parsed, fullText: null };
+    }
+  }
+
+  private detectGate2Trigger(parsed: ParsedVbplDocument): string | null {
+    if (parsed.originalDocumentUrls.length === 0) return null;
+
+    if (parsed.fullText === null) {
+      return 'fullText is null (no "Nội dung" tab) and an original scanned document is available';
+    }
+
+    const tree = parseDocumentBody(parsed.fullText);
+    return detectDuplicateOrdinals(tree)
+      ? 'duplicate Điều/Khoản ordinals detected while parsing the scraped "Nội dung" text'
+      : null;
+  }
+
+  /**
+   * `force`/`runId` are optional, added for the citation cascade
+   * (document-sync-cascade.service.ts) — a direct caller of this method
+   * (e.g. today's existing `syncDocumentsBatch`/`syncAll`) gets identical
+   * behavior to before by omitting them. `force` bypasses only
+   * upsertDocument's content-version no-op, same as `updateDocumentByUrl`
+   * already does; `runId` lets a caller correlate this call's pipeline-log
+   * lines with other log lines from the same higher-level attempt (see
+   * pipeline-event.interface.ts's own doc comment).
+   */
+  async syncDocument(
+    url: string,
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<SyncDocumentResult> {
     const raw = await this.client.fetchDocument(url);
-    const parsed = parseVbplPage(raw);
+    let parsed = parseVbplPage(raw);
 
     // Safety net (see law-index plan's Discovery section): the sitemap split
     // is the primary filter, but each page's own breadcrumb is the ground
@@ -115,45 +251,89 @@ export class CrawlService {
       };
     }
 
-    const { documentId, changed, skippedReason } =
-      await this.repo.upsertDocument(parsed);
-    if (!documentId) {
-      this.logger.warn(`Skipping ${url} — ${skippedReason}`);
-      return {
-        documentId: null,
-        changed: false,
-        skippedReason,
-        healedReferences: 0,
-      };
-    }
+    parsed = await this.resolveGate2(parsed, runId);
 
-    await this.repo.upsertRelations(documentId, parsed);
     try {
-      await this.repo.extractTextReferences(documentId, parsed);
+      // Gate 3 ("cấu trúc lạ") must leave zero document/document_node rows
+      // on reject — see document-node.repository.ts's syncNodes and
+      // docs/plan/stage-a-implementation-plan.md decision 1 — so the whole
+      // upsertDocument -> upsertRelations -> extractTextReferences ->
+      // syncNodes sequence runs as one transaction, with syncNodes' own
+      // repository swapped to the same tx via withTx.
+      return await this.repo.getDb().transaction(async (tx) => {
+        const repo = this.repo.withTx(tx);
+        const nodeRepo = this.nodeRepo.withTx(tx);
+
+        const { documentId, changed, skippedReason } =
+          await repo.upsertDocument(parsed, force);
+        if (!documentId) {
+          this.logger.warn(`Skipping ${url} — ${skippedReason}`);
+          return {
+            documentId: null,
+            changed: false,
+            skippedReason,
+            healedReferences: 0,
+          };
+        }
+
+        await repo.upsertRelations(documentId, parsed);
+        try {
+          await repo.extractTextReferences(documentId, parsed);
+        } catch (err) {
+          this.logger.warn(
+            `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        try {
+          const syncResult = await nodeRepo.syncNodes(
+            documentId,
+            parsed,
+            changed,
+          );
+          if (syncResult.outcome === 'rejected') {
+            throw new NodeSyncRejectedError(syncResult.reason);
+          }
+        } catch (err) {
+          if (err instanceof NodeSyncRejectedError) throw err;
+          // A malformed body shouldn't roll back the already-successful
+          // document upsert — same per-document resilience as syncAll's
+          // try/catch below, just scoped to the node-tree step.
+          this.logger.warn(
+            `Failed to build document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        // Dangling references are no longer healed per document here (was
+        // an O(n²)-ish full dangling-refs scan on every single sync) —
+        // batch operations (syncDocumentsBatch/updateDocumentsBatch/
+        // syncAll/searchAndSyncDocuments) heal once at the end instead. A
+        // single-doc sync via this path leaves any newly-resolvable
+        // references dangling until the next batch job or a manual
+        // PATCH /sync/refs/all call — see the scrape/backfill runbook in
+        // CLAUDE.md, which now calls this out explicitly for passes driven
+        // by individual POST /crawl/url calls.
+        return { documentId, changed, healedReferences: 0 };
+      });
     } catch (err) {
-      this.logger.warn(
-        `Failed to extract text references for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (err instanceof NodeSyncRejectedError) {
+        this.logger.warn(`Rejected ${url} — ${err.reason}`);
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'gate3',
+          outcome: 'rejected',
+          reason: err.reason,
+          runId,
+        });
+        return {
+          documentId: null,
+          changed: false,
+          skippedReason: err.reason,
+          healedReferences: 0,
+        };
+      }
+      throw err;
     }
-    try {
-      await this.nodeRepo.syncNodes(documentId, parsed, changed);
-    } catch (err) {
-      // A malformed body shouldn't roll back the already-successful
-      // document upsert — same per-document resilience as syncAll's
-      // try/catch below, just scoped to the node-tree step.
-      this.logger.warn(
-        `Failed to build document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // Dangling references are no longer healed per document here (was an
-    // O(n²)-ish full dangling-refs scan on every single sync) — batch
-    // operations (syncDocumentsBatch/updateDocumentsBatch/syncAll/
-    // searchAndSyncDocuments) heal once at the end instead. A single-doc sync
-    // via this path leaves any newly-resolvable references dangling until
-    // the next batch job or a manual PATCH /sync/refs/all call —
-    // see the scrape/backfill runbook in CLAUDE.md, which now calls this out
-    // explicitly for passes driven by individual POST /crawl/url calls.
-    return { documentId, changed, healedReferences: 0 };
   }
 
   /**
@@ -171,7 +351,7 @@ export class CrawlService {
     force = false,
   ): Promise<UpdateDocumentByUrlResult | UpdateDocumentByUrlError> {
     const raw = await this.client.fetchDocument(url);
-    const parsed = parseVbplPage(raw);
+    let parsed = parseVbplPage(raw);
 
     if (parsed.scope !== 'trung-uong') {
       this.logger.warn(
@@ -184,55 +364,95 @@ export class CrawlService {
       };
     }
 
-    const result = await this.repo.updateDocument(parsed, force);
-
-    if (result.notFound) {
-      this.logger.warn(
-        `Update failed: no document found for citation "${result.citationId}" (URL: ${url})`,
-      );
-      return {
-        message: `No document found in the index matching citation "${result.citationId}". Sync it first via POST /crawl/url.`,
-        citationId: result.citationId,
-        url,
-      };
-    }
-
-    if (result.unchanged) {
-      this.logger.debug(
-        `Update skipped: document "${result.citationId}" unchanged (same content_version).`,
-      );
-      return {
-        documentId: result.documentId,
-        citationId: result.citationId,
-        changed: false,
-        healedReferences: 0,
-      };
-    }
-
-    await this.repo.upsertRelations(result.documentId, parsed);
+    const runId = randomUUID();
+    parsed = await this.resolveGate2(parsed, runId);
     try {
-      await this.repo.extractTextReferences(result.documentId, parsed);
+      // Same transactional treatment as syncDocument above, and for the
+      // same reason: a Gate 3 reject on a re-sync must leave the existing
+      // row exactly as it was, not overwritten with new-but-structurally-
+      // invalid metadata.
+      return await this.repo.getDb().transaction(async (tx) => {
+        const repo = this.repo.withTx(tx);
+        const nodeRepo = this.nodeRepo.withTx(tx);
+
+        const result = await repo.updateDocument(parsed, force);
+
+        if (result.notFound) {
+          this.logger.warn(
+            `Update failed: no document found for citation "${result.citationId}" (URL: ${url})`,
+          );
+          return {
+            message: `No document found in the index matching citation "${result.citationId}". Sync it first via POST /crawl/url.`,
+            citationId: result.citationId,
+            url,
+          };
+        }
+
+        if (result.unchanged) {
+          this.logger.debug(
+            `Update skipped: document "${result.citationId}" unchanged (same content_version).`,
+          );
+          return {
+            documentId: result.documentId,
+            citationId: result.citationId,
+            changed: false,
+            healedReferences: 0,
+          };
+        }
+
+        await repo.upsertRelations(result.documentId, parsed);
+        try {
+          await repo.extractTextReferences(result.documentId, parsed);
+        } catch (err) {
+          this.logger.warn(
+            `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        try {
+          const syncResult = await nodeRepo.syncNodes(
+            result.documentId,
+            parsed,
+            true,
+          );
+          if (syncResult.outcome === 'rejected') {
+            throw new NodeSyncRejectedError(syncResult.reason);
+          }
+        } catch (err) {
+          if (err instanceof NodeSyncRejectedError) throw err;
+          this.logger.warn(
+            `Failed to update document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        // See syncDocument's comment above: no longer healed per document —
+        // batch operations heal once at the end, individual-URL passes need a
+        // manual PATCH /sync/refs/all (see CLAUDE.md's runbook).
+        return {
+          documentId: result.documentId,
+          citationId: result.citationId,
+          changed: true,
+          healedReferences: 0,
+        };
+      });
     } catch (err) {
-      this.logger.warn(
-        `Failed to extract text references for update ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (err instanceof NodeSyncRejectedError) {
+        this.logger.warn(`Rejected update ${url} — ${err.reason}`);
+        await this.pipelineLog.log({
+          citation: parsed.attributes.citation,
+          title: parsed.title,
+          source: 'vbpl.vn',
+          stage: 'gate3',
+          outcome: 'rejected',
+          reason: err.reason,
+          runId,
+        });
+        return {
+          message: `Rejected: ${err.reason}`,
+          citationId: parsed.attributes.citation,
+          url,
+        };
+      }
+      throw err;
     }
-    try {
-      await this.nodeRepo.syncNodes(result.documentId, parsed, true);
-    } catch (err) {
-      this.logger.warn(
-        `Failed to update document_node tree for ${url}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // See syncDocument's comment above: no longer healed per document —
-    // batch operations heal once at the end, individual-URL passes need a
-    // manual PATCH /sync/refs/all (see CLAUDE.md's runbook).
-    return {
-      documentId: result.documentId,
-      citationId: result.citationId,
-      changed: true,
-      healedReferences: 0,
-    };
   }
 
   /**
@@ -393,6 +613,43 @@ export class CrawlService {
   async searchDocuments(filters: VbplSearchFilters): Promise<VbplSearchResult> {
     const raw = await this.client.searchDocuments(filters);
     return parseVbplSearchPage(raw);
+  }
+
+  /**
+   * Resolves a bare citation to a vbpl.vn URL via the "Số hiệu" search scope
+   * (which already narrows to number-based lookup), then syncs it —
+   * the vbpl.vn leg of DocumentSyncCascadeService.syncByCitation.
+   *
+   * vbpl.vn's search response has a confirmed mojibake bug corrupting
+   * citation/title/issuingBody diacritics (see CLAUDE.md's law-index
+   * runbook) — so this never string-compares the returned `citation` field
+   * against the input; since `so-hieu` already scopes the search, the
+   * first result is treated as the match.
+   */
+  async syncDocumentByCitation(
+    input: { citation: string; issuingYear?: string; issuingBody?: string },
+    force = false,
+    runId: string = randomUUID(),
+  ): Promise<{ found: true; result: SyncDocumentResult } | { found: false }> {
+    const searchResult = await this.searchDocuments({
+      keyword: input.citation,
+      searchScope: 'so-hieu',
+      issuingBodies: input.issuingBody ? [input.issuingBody] : undefined,
+      issuedFrom: input.issuingYear ? `01/01/${input.issuingYear}` : undefined,
+      issuedTo: input.issuingYear ? `31/12/${input.issuingYear}` : undefined,
+    });
+    if (searchResult.items.length === 0) return { found: false };
+    if (searchResult.items.length > 1) {
+      this.logger.warn(
+        `vbpl.vn "so-hieu" search for "${input.citation}" returned ${searchResult.items.length} matches — using the first (see vbpl.vn's confirmed search-response mojibake bug).`,
+      );
+    }
+    const result = await this.syncDocument(
+      searchResult.items[0].sourceUrl,
+      force,
+      runId,
+    );
+    return { found: true, result };
   }
 
   /**

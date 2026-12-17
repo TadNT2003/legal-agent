@@ -1,48 +1,41 @@
-// CrawlController imports the real CrawlService/ChinhPhuCrawlService for
-// their DI tokens, whose own module graphs (CrawlService/ChinhPhuCrawlService
+// CrawlController imports DocumentSyncCascadeService for its DI token, whose
+// own module graph (-> ChinhPhuCrawlService/CongbaoCrawlService/CrawlService
 // -> DocumentRepository -> db.module -> schema/document-reference.schema.ts)
-// are broken in this dev environment for reasons unrelated to this file (a
+// is broken in this dev environment for reasons unrelated to this file (a
 // drizzle-orm/Node interaction — same root cause blocks crawl.service.spec.ts
-// and document.repository.integration.spec.ts too). Mocking both modules
+// and document.repository.integration.spec.ts too). Mocking the module
 // before importing the controller makes the controller's own `import {
-// CrawlService } from './crawl.service'` / `import { ChinhPhuCrawlService }
-// from './chinhphu-crawl.service'` resolve to these stubs instead, so the
-// real schema chain is never loaded. FallbackSearchService only imports
-// CrawlService (already mocked above) and ChinhPhuSearchService (which only
-// touches download/, no schema chain) — safe to leave unmocked.
+// DocumentSyncCascadeService } from './document-sync-cascade.service'`
+// resolve to this stub instead, so the real schema chain is never loaded.
+// FallbackSearchService still imports the real CrawlService/
+// ChinhPhuSearchService/CongbaoDiscoveryService — CrawlService needs its own
+// mock for the same reason; ChinhPhuSearchService/CongbaoDiscoveryService
+// only touch download/ and plain-HTTP congbao listing pages respectively, no
+// schema chain, safe to leave unmocked.
 jest.mock('./crawl.service', () => ({
   CrawlService: jest.fn(),
 }));
-jest.mock('./chinhphu-crawl.service', () => ({
-  ChinhPhuCrawlService: jest.fn(),
+jest.mock('./document-sync-cascade.service', () => ({
+  DocumentSyncCascadeService: jest.fn(),
 }));
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
 import { CrawlController } from './crawl.controller';
-import { CrawlService } from './crawl.service';
-import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
+import { DocumentSyncCascadeService } from './document-sync-cascade.service';
 import { FallbackSearchService } from './fallback-search.service';
 import { JobQueueService } from '../job-queue/job-queue.service';
 
 describe('CrawlController', () => {
   let app: INestApplication;
-  let mockService: jest.Mocked<Partial<CrawlService>>;
+  let mockCascade: jest.Mocked<Partial<DocumentSyncCascadeService>>;
   let mockJobQueue: jest.Mocked<Partial<JobQueueService>>;
-  let mockChinhPhuCrawl: jest.Mocked<Partial<ChinhPhuCrawlService>>;
   let mockFallbackSearch: jest.Mocked<Partial<FallbackSearchService>>;
 
-  const mockSyncResult = {
-    documentId: 'test-doc-id',
-    changed: true,
-    healedReferences: 0,
-  };
-
-  const mockChinhPhuSyncResult = {
-    documentId: 'test-chinhphu-doc-id',
-    changed: true,
-    hasFullText: false,
+  const mockCascadeHitResult = {
+    source: 'vbpl.vn' as const,
+    result: { documentId: 'test-doc-id', changed: true, healedReferences: 0 },
   };
 
   const mockSearchResult = {
@@ -66,24 +59,13 @@ describe('CrawlController', () => {
   };
 
   beforeEach(async () => {
-    mockService = {
-      syncDocument: jest.fn().mockResolvedValue(mockSyncResult),
-      searchDocuments: jest.fn().mockResolvedValue(mockSearchResult),
-      searchAndSyncDocuments: jest.fn().mockResolvedValue({
-        ...mockSearchResult,
-        synced: 2,
-        skipped: 1,
-        healedReferences: 0,
-        errors: [],
-      }),
+    mockCascade = {
+      syncByCitation: jest.fn().mockResolvedValue(mockCascadeHitResult),
     };
     mockJobQueue = {
       addJob: jest.fn().mockResolvedValue({ jobId: 'job-1' }),
       getJob: jest.fn(),
       cancelJob: jest.fn(),
-    };
-    mockChinhPhuCrawl = {
-      syncDocument: jest.fn().mockResolvedValue(mockChinhPhuSyncResult),
     };
     mockFallbackSearch = {
       search: jest.fn().mockResolvedValue(mockFallbackResult),
@@ -92,9 +74,8 @@ describe('CrawlController', () => {
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [CrawlController],
       providers: [
-        { provide: CrawlService, useValue: mockService },
+        { provide: DocumentSyncCascadeService, useValue: mockCascade },
         { provide: JobQueueService, useValue: mockJobQueue },
-        { provide: ChinhPhuCrawlService, useValue: mockChinhPhuCrawl },
         { provide: FallbackSearchService, useValue: mockFallbackSearch },
       ],
     }).compile();
@@ -114,69 +95,79 @@ describe('CrawlController', () => {
     await app.close();
   });
 
-  describe('POST /crawl/url', () => {
-    it('returns 201 with sync result for valid URL', async () => {
+  describe('POST /crawl/citation', () => {
+    it('returns 201 with the cascade result for a valid citation', async () => {
       const res = await request(app.getHttpServer())
-        .post('/crawl/url')
-        .send({ url: 'https://vbpl.vn/van-ban/chi-tiet/test' })
+        .post('/crawl/citation')
+        .send({ citation: '01/2025/QH15' })
         .expect(201);
 
-      expect(res.body).toHaveProperty('documentId', mockSyncResult.documentId);
-      expect(res.body).toHaveProperty('changed', mockSyncResult.changed);
-      expect(mockService.syncDocument).toHaveBeenCalledWith(
-        'https://vbpl.vn/van-ban/chi-tiet/test',
+      expect(res.body).toEqual(mockCascadeHitResult);
+      expect(mockCascade.syncByCitation).toHaveBeenCalledWith(
+        expect.objectContaining({ citation: '01/2025/QH15' }),
       );
     });
 
-    it('returns 400 when URL is missing', async () => {
+    it('returns 400 when citation is missing', async () => {
       await request(app.getHttpServer())
-        .post('/crawl/url')
+        .post('/crawl/citation')
         .send({})
         .expect(400);
     });
 
-    it('returns 400 when URL is invalid', async () => {
+    it('passes optional issuingYear/issuingBody/force through', async () => {
       await request(app.getHttpServer())
-        .post('/crawl/url')
-        .send({ url: 'not-a-url' })
-        .expect(400);
-    });
-  });
-
-  describe('POST /crawl/chinhphu/url', () => {
-    it('returns 201 with sync result for valid URL', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/crawl/chinhphu/url')
-        .send({ url: 'https://vanban.chinhphu.vn/?pageid=27160&docid=1' })
-        .expect(201);
-
-      expect(res.body).toHaveProperty(
-        'documentId',
-        mockChinhPhuSyncResult.documentId,
-      );
-      expect(mockChinhPhuCrawl.syncDocument).toHaveBeenCalledWith(
-        'https://vanban.chinhphu.vn/?pageid=27160&docid=1',
-      );
-    });
-
-    it('returns 400 when URL is missing', async () => {
-      await request(app.getHttpServer())
-        .post('/crawl/chinhphu/url')
-        .send({})
-        .expect(400);
-    });
-  });
-
-  describe('POST /crawl/batch (async)', () => {
-    it('submits a crawlBatch job and returns the job id', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/crawl/batch')
+        .post('/crawl/citation')
         .send({
-          urls: [
-            { url: 'https://vbpl.vn/van-ban/chi-tiet/1' },
-            { url: 'https://vbpl.vn/van-ban/chi-tiet/2' },
-          ],
+          citation: '58/2014/NĐ-CP',
+          issuingYear: '2014',
+          issuingBody: 'Chính phủ',
+          force: true,
         })
+        .expect(201);
+
+      expect(mockCascade.syncByCitation).toHaveBeenCalledWith({
+        citation: '58/2014/NĐ-CP',
+        issuingYear: '2014',
+        issuingBody: 'Chính phủ',
+        force: true,
+      });
+    });
+
+    it('returns 400 when issuingYear is not a 4-digit year', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/citation')
+        .send({ citation: '01/2025/QH15', issuingYear: '25' })
+        .expect(400);
+    });
+
+    it('returns a terminal not_found result as-is (not an error) when the cascade misses', async () => {
+      mockCascade.syncByCitation!.mockResolvedValueOnce({
+        source: null,
+        outcome: 'not_found',
+        attemptedSources: [
+          'vbpl.vn',
+          'congbao.chinhphu.vn',
+          'vanban.chinhphu.vn',
+        ],
+        errors: [],
+      } as any);
+
+      const res = await request(app.getHttpServer())
+        .post('/crawl/citation')
+        .send({ citation: 'nonexistent' })
+        .expect(201);
+
+      expect(res.body.source).toBeNull();
+      expect(res.body.outcome).toBe('not_found');
+    });
+  });
+
+  describe('POST /crawl/citation/batch', () => {
+    it('submits a cascadeSyncBatch job and returns the job id', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/crawl/citation/batch')
+        .send({ citations: [{ citation: 'a' }, { citation: 'b' }] })
         .expect(201);
 
       expect(res.body).toEqual({
@@ -185,83 +176,26 @@ describe('CrawlController', () => {
         message: expect.any(String),
       });
       expect(mockJobQueue.addJob).toHaveBeenCalledWith({
-        type: 'crawlBatch',
-        urls: [
-          'https://vbpl.vn/van-ban/chi-tiet/1',
-          'https://vbpl.vn/van-ban/chi-tiet/2',
-        ],
+        type: 'cascadeSyncBatch',
+        citations: [{ citation: 'a' }, { citation: 'b' }],
       });
     });
 
-    it('returns 400 when urls array is empty', async () => {
+    it('returns 400 when citations array is empty', async () => {
       await request(app.getHttpServer())
-        .post('/crawl/batch')
-        .send({ urls: [] })
+        .post('/crawl/citation/batch')
+        .send({ citations: [] })
         .expect(400);
     });
 
-    it('returns 400 when urls exceed max size of 100', async () => {
-      const urls = Array.from({ length: 101 }, (_, i) => ({
-        url: `https://vbpl.vn/van-ban/chi-tiet/${i}`,
+    it('returns 400 when citations exceed max size of 100', async () => {
+      const citations = Array.from({ length: 101 }, (_, i) => ({
+        citation: `${i}`,
       }));
       await request(app.getHttpServer())
-        .post('/crawl/batch')
-        .send({ urls })
+        .post('/crawl/citation/batch')
+        .send({ citations })
         .expect(400);
-    });
-  });
-
-  describe('PUT /crawl/batch (async)', () => {
-    it('submits a crawlUpdateBatch job with force passed through', async () => {
-      const res = await request(app.getHttpServer())
-        .put('/crawl/batch?force=true')
-        .send({ urls: [{ url: 'https://vbpl.vn/van-ban/chi-tiet/1' }] })
-        .expect(200);
-
-      expect(res.body.jobId).toBe('job-1');
-      expect(mockJobQueue.addJob).toHaveBeenCalledWith({
-        type: 'crawlUpdateBatch',
-        urls: ['https://vbpl.vn/van-ban/chi-tiet/1'],
-        force: true,
-      });
-    });
-
-    it('defaults force to false', async () => {
-      await request(app.getHttpServer())
-        .put('/crawl/batch')
-        .send({ urls: [{ url: 'https://vbpl.vn/van-ban/chi-tiet/1' }] })
-        .expect(200);
-
-      expect(mockJobQueue.addJob).toHaveBeenCalledWith(
-        expect.objectContaining({ force: false }),
-      );
-    });
-  });
-
-  describe('POST /crawl/all (async)', () => {
-    it('submits a crawlAll job with limit', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/crawl/all')
-        .send({ limit: 5 })
-        .expect(201);
-
-      expect(res.body.jobId).toBe('job-1');
-      expect(mockJobQueue.addJob).toHaveBeenCalledWith({
-        type: 'crawlAll',
-        limit: 5,
-      });
-    });
-
-    it('works without limit', async () => {
-      await request(app.getHttpServer())
-        .post('/crawl/all')
-        .send({})
-        .expect(201);
-
-      expect(mockJobQueue.addJob).toHaveBeenCalledWith({
-        type: 'crawlAll',
-        limit: undefined,
-      });
     });
   });
 
@@ -302,11 +236,33 @@ describe('CrawlController', () => {
       );
     });
 
+    it('surfaces a congbao.chinhphu.vn fallback result', async () => {
+      mockFallbackSearch.search!.mockResolvedValueOnce({
+        source: 'congbao.chinhphu.vn',
+        result: {
+          total: 1,
+          items: [
+            {
+              sourceUrl: 'https://congbao.chinhphu.vn/x.htm',
+              citation: '58/2014/NĐ-CP',
+            },
+          ],
+        },
+      } as any);
+
+      const res = await request(app.getHttpServer())
+        .get('/crawl/search')
+        .query({ keyword: '58/2014/NĐ-CP' })
+        .expect(200);
+
+      expect(res.body.source).toBe('congbao.chinhphu.vn');
+    });
+
     it('surfaces a vanban.chinhphu.vn fallback result', async () => {
       mockFallbackSearch.search!.mockResolvedValueOnce({
         source: 'vanban.chinhphu.vn',
         result: { total: 1, items: [], issuingBodyUnresolved: false },
-      });
+      } as any);
 
       const res = await request(app.getHttpServer())
         .get('/crawl/search')
@@ -314,35 +270,6 @@ describe('CrawlController', () => {
         .expect(200);
 
       expect(res.body.source).toBe('vanban.chinhphu.vn');
-    });
-  });
-
-  describe('POST /crawl/search', () => {
-    it('stays synchronous and returns results directly when dryRun is true', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/crawl/search')
-        .send({ keyword: 'test', dryRun: true })
-        .expect(201);
-
-      expect(res.body).toHaveProperty('total');
-      expect(mockService.searchAndSyncDocuments).toHaveBeenCalledWith(
-        expect.objectContaining({ keyword: 'test', dryRun: true }),
-      );
-      expect(mockJobQueue.addJob).not.toHaveBeenCalled();
-    });
-
-    it('submits a searchAndSync job when dryRun is not set', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/crawl/search')
-        .send({ keyword: 'test', maxResults: 10 })
-        .expect(201);
-
-      expect(res.body.jobId).toBe('job-1');
-      expect(mockJobQueue.addJob).toHaveBeenCalledWith({
-        type: 'searchAndSync',
-        filters: expect.objectContaining({ keyword: 'test', maxResults: 10 }),
-      });
-      expect(mockService.searchAndSyncDocuments).not.toHaveBeenCalled();
     });
   });
 
@@ -389,15 +316,66 @@ describe('CrawlController', () => {
     });
   });
 
+  describe('removed routes (Phase 3 endpoint consolidation)', () => {
+    it('POST /crawl/url no longer exists', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/url')
+        .send({ url: 'https://vbpl.vn/x' })
+        .expect(404);
+    });
+
+    it('PUT /crawl/url no longer exists', async () => {
+      await request(app.getHttpServer())
+        .put('/crawl/url')
+        .send({ url: 'https://vbpl.vn/x' })
+        .expect(404);
+    });
+
+    it('POST /crawl/chinhphu/url no longer exists', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/chinhphu/url')
+        .send({ url: 'https://vanban.chinhphu.vn/x' })
+        .expect(404);
+    });
+
+    it('POST /crawl/batch no longer exists', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/batch')
+        .send({ urls: [] })
+        .expect(404);
+    });
+
+    it('PUT /crawl/batch no longer exists', async () => {
+      await request(app.getHttpServer())
+        .put('/crawl/batch')
+        .send({ urls: [] })
+        .expect(404);
+    });
+
+    it('POST /crawl/all no longer exists', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/all')
+        .send({})
+        .expect(404);
+    });
+
+    it('POST /crawl/search (the search+sync variant) no longer exists', async () => {
+      await request(app.getHttpServer())
+        .post('/crawl/search')
+        .send({ keyword: 'test' })
+        .expect(404);
+    });
+  });
+
   describe('error propagation', () => {
-    it('returns 500 when service throws', async () => {
-      mockService.syncDocument!.mockRejectedValueOnce(
+    it('returns 500 when the cascade service throws', async () => {
+      mockCascade.syncByCitation!.mockRejectedValueOnce(
         new Error('vbpl.vn unreachable'),
       );
 
       await request(app.getHttpServer())
-        .post('/crawl/url')
-        .send({ url: 'https://vbpl.vn/test' })
+        .post('/crawl/citation')
+        .send({ citation: '01/2025/QH15' })
         .expect(500);
     });
   });

@@ -6,6 +6,7 @@ import { registerAs } from '@nestjs/config';
 // scope for this ingestion path.
 export const crawlConfig = registerAs('crawl', () => ({
   vbplBaseUrl: process.env.VBPL_BASE_URL ?? 'https://vbpl.vn',
+  congbaoBaseUrl: process.env.CONGBAO_BASE_URL ?? 'https://congbao.chinhphu.vn',
   maxTier: parseInt(process.env.LAW_INDEX_MAX_TIER ?? '9', 10),
   requestDelayMs: parseInt(
     process.env.LAW_INDEX_REQUEST_DELAY_MS ?? '1000',

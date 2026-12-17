@@ -1,4 +1,9 @@
-import { parseDocumentBody, romanToArabic } from './document-node.parser';
+import {
+  countDieuNodes,
+  detectDuplicateOrdinals,
+  parseDocumentBody,
+  romanToArabic,
+} from './document-node.parser';
 
 describe('romanToArabic', () => {
   it.each([
@@ -197,7 +202,7 @@ describe('parseDocumentBody', () => {
     );
   });
 
-  it('drops a signature block that opens directly with the signer\'s standalone title line, no TM./KT./THAY MẶT/Nơi nhận prefix at all (confirmed against real vbpl.vn output, Nghị quyết 128/2020/QH14)', () => {
+  it("drops a signature block that opens directly with the signer's standalone title line, no TM./KT./THAY MẶT/Nơi nhận prefix at all (confirmed against real vbpl.vn output, Nghị quyết 128/2020/QH14)", () => {
     const fullText = [
       'Điều 4. Giám sát và kiểm toán việc thực hiện dự toán ngân sách nhà nước',
       '1. Ủy ban Thường vụ Quốc hội giám sát việc thực hiện Nghị quyết này.',
@@ -211,6 +216,44 @@ describe('parseDocumentBody', () => {
     expect(dieu.children[0].textContent).toBe(
       'Ủy ban Thường vụ Quốc hội giám sát việc thực hiện Nghị quyết này.\nNghị quyết này được Quốc hội thông qua ngày 12 tháng 11 năm 2020.',
     );
+  });
+
+  it('does not mistake the document\'s own "THỦ TƯỚNG CHÍNH PHỦ" letterhead (line 1) for a closing signature block, confirmed against real vanban.chinhphu.vn OCR output (Quyết định 16/2013/QĐ-TTg)', () => {
+    // Before the fix: SIGNATURE_TITLE_PATTERN's "THỦ TƯỚNG(\s+CHÍNH\s+PHỦ)?"
+    // alternative matched line 1 (the letterhead, not a signature), flipping
+    // inFooter true before any Chương/Điều was ever seen. The very next
+    // line ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", the standard Quốc hiệu
+    // line) then matched ANNEX_RESTART_PATTERN and reopened everything —
+    // Chương I/Điều 1 included — as one opaque phu_luc node, so Gate 3
+    // rejected the whole document as "0 Điều node found" even though real
+    // Chương/Điều structure was present the entire time. Tier-5 (Nghị định,
+    // letterhead "CHÍNH PHỦ" alone) and tier-1/2 (Luật/Nghị quyết,
+    // letterhead "QUỐC HỘI") never collide with this pattern.
+    const fullText = [
+      'THỦ TƯỚNG CHÍNH PHỦ',
+      'Số: 16 /2013/QĐ-TTg',
+      'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+      'Độc lập - Tự do - Hạnh phúc',
+      'QUYẾT ĐỊNH',
+      'Về việc mua, bán vàng miếng trên thị trường trong nước',
+      'Chương I',
+      'QUY ĐỊNH CHUNG',
+      'Điều 1. Phạm vi điều chỉnh và đối tượng áp dụng',
+      'Quyết định này điều chỉnh hoạt động mua bán vàng miếng.',
+      'Nơi nhận:',
+      '- Thủ tướng, các Phó Thủ tướng Chính phủ;',
+      'THỦ TƯỚNG',
+      'Nguyễn Tấn Dũng',
+    ].join('\n');
+
+    const [chuong] = parseDocumentBody(fullText);
+    expect(chuong).toMatchObject({ nodeType: 'chuong', ordinal: '1' });
+    expect(chuong.children).toHaveLength(1);
+    expect(chuong.children[0]).toMatchObject({
+      nodeType: 'dieu',
+      ordinal: '1',
+      textContent: 'Quyết định này điều chỉnh hoạt động mua bán vàng miếng.',
+    });
   });
 
   it('does not adopt a parenthetical "(Kèm theo ...)" cross-reference line as a Phụ lục heading, confirmed against real vbpl.vn output (Thông tư 05/2026/TT-BNG)', () => {
@@ -1107,5 +1150,327 @@ describe('parseDocumentBody', () => {
       /^Cơ sở giáo dục đại học liên doanh/,
     );
     expect(khoan3.children[1].textContent).toContain('Trường cao đẳng');
+  });
+
+  describe('HTML <table> blocks (new VLM/text-processing pipeline)', () => {
+    it('appends a <table> block verbatim to the currently-open node instead of suppressing it as a §12b flattened table — the block is real recovered structure, not inert text', () => {
+      const fullText = [
+        'Điều 2. Xét duyệt kế hoạch sử dụng đất',
+        '1. Diện tích các loại đất:',
+        '<table>',
+        '<tr><th>Thứ tự</th><th>Loại đất</th><th>Diện tích (ha)</th></tr>',
+        '<tr><td>1</td><td>Đất nông nghiệp</td><td>1.234</td></tr>',
+        '<tr><td>2</td><td>Đất phi nông nghiệp</td><td>567</td></tr>',
+        '</table>',
+        '2. Ủy ban nhân dân thành phố có trách nhiệm thực hiện.',
+      ].join('\n');
+
+      const [dieu] = parseDocumentBody(fullText);
+
+      // 2 real Khoản — the <tr> rows (which would have been §12b fake-Khoản
+      // candidates if flattened: "1", "2") stay inside the block.
+      expect(dieu.children).toHaveLength(2);
+      expect(dieu.children[0]).toMatchObject({
+        nodeType: 'khoan',
+        ordinal: '1',
+      });
+      // The stored text is a complete, well-formed <table>...</table> unit.
+      expect(dieu.children[0].textContent).toBe(
+        [
+          'Diện tích các loại đất:',
+          '<table>',
+          '<tr><th>Thứ tự</th><th>Loại đất</th><th>Diện tích (ha)</th></tr>',
+          '<tr><td>1</td><td>Đất nông nghiệp</td><td>1.234</td></tr>',
+          '<tr><td>2</td><td>Đất phi nông nghiệp</td><td>567</td></tr>',
+          '</table>',
+        ].join('\n'),
+      );
+      // Structural parsing resumes cleanly after </table>.
+      expect(dieu.children[1]).toMatchObject({
+        nodeType: 'khoan',
+        ordinal: '2',
+        textContent: 'Ủy ban nhân dân thành phố có trách nhiệm thực hiện.',
+      });
+    });
+
+    it('treats a "N."-shaped line INSIDE a <table> block as table content (appended), never as a new Khoản — even when it would otherwise open a fake sibling', () => {
+      const fullText = [
+        'Điều 1. Nội dung',
+        '1. Khoản một thật.',
+        '<table>',
+        '<tr><td>1</td><td>Đất trồng cây hàng năm</td></tr>',
+        '<tr><td>2</td><td>Đất lâm nghiệp</td></tr>',
+        '</table>',
+        '2. Khoản hai thật.',
+      ].join('\n');
+
+      const [dieu] = parseDocumentBody(fullText);
+
+      // Only the 2 real Khoản — the table's own "1"/"2" row values never
+      // open as Khoản 1_2/2_2 siblings (the §12b collision this prevents).
+      expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2']);
+      expect(dieu.children[0].textContent).toContain(
+        '<tr><td>1</td><td>Đất trồng cây hàng năm</td></tr>',
+      );
+      expect(dieu.children[0].textContent).toContain(
+        '<tr><td>2</td><td>Đất lâm nghiệp</td></tr>',
+      );
+    });
+
+    it("accepts a <table> with attributes (rowspan/colspan, per the VLM's merged-cell instruction) as an open, and resumes parsing after </table>", () => {
+      const fullText = [
+        'Điều 1. Nội dung',
+        '1. Bảng dưới đây có ô gộp:',
+        '<table border="1">',
+        '<tr><th colspan="2">Nhóm</th></tr>',
+        '<tr><td rowspan="2">A</td><td>Chi tiết 1</td></tr>',
+        '<tr><td>Chi tiết 2</td></tr>',
+        '</table>',
+        '2. Giải thích tiếp.',
+      ].join('\n');
+
+      const [dieu] = parseDocumentBody(fullText);
+
+      expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2']);
+      expect(dieu.children[0].textContent).toContain('<table border="1">');
+      expect(dieu.children[0].textContent).toContain(
+        '<tr><th colspan="2">Nhóm</th></tr>',
+      );
+      expect(dieu.children[0].textContent).toContain('</table>');
+      expect(dieu.children[1].textContent).toBe('Giải thích tiếp.');
+    });
+
+    it('recovers a table that sits directly after the signature block with no annex title line — opens a generic annex and carries the <table> block to the end of the document', () => {
+      const fullText = [
+        'Điều 17. Hiệu lực thi hành',
+        '1. Thông tư này có hiệu lực thi hành kể từ ngày ký.',
+        'Nơi nhận:',
+        '- Công báo;',
+        'KT. BỘ TRƯỞNG',
+        'THỨ TRƯỞNG',
+        'Nguyễn Đức Tâm',
+        '<table>',
+        '<tr><th>Mã HS</th><th>Thuế suất</th></tr>',
+        '<tr><td>0101.21</td><td>0%</td></tr>',
+        '</table>',
+      ].join('\n');
+
+      const roots = parseDocumentBody(fullText);
+
+      expect(roots).toHaveLength(2);
+      expect(roots[1]).toMatchObject({ nodeType: 'phu_luc' });
+      // The <table> line is the annex's first line of text (same as
+      // openGenericAnnex's title-line handling), and the rest of the block
+      // follows it verbatim.
+      expect(roots[1].textContent).toBe(
+        [
+          '<table>',
+          '<tr><th>Mã HS</th><th>Thuế suất</th></tr>',
+          '<tr><td>0101.21</td><td>0%</td></tr>',
+          '</table>',
+        ].join('\n'),
+      );
+    });
+
+    it("an unclosed <table> (no </table> anywhere) absorbs the rest of the document as table content — the same acknowledged malformed-input posture as §12c's unclosed quote", () => {
+      const fullText = [
+        'Điều 1. Nội dung',
+        '1. Bắt đầu bảng:',
+        '<table>',
+        '<tr><td>1</td><td>A</td></tr>',
+        '2. Dòng này lẽ ra là Khoản 2 nhưng bảng chưa đóng.',
+      ].join('\n');
+
+      const [dieu] = parseDocumentBody(fullText);
+
+      // Only 1 real Khoản — "2." is inside the (malformed, never-closed)
+      // block, so it never opens as a sibling.
+      expect(dieu.children).toHaveLength(1);
+      expect(dieu.children[0]).toMatchObject({
+        nodeType: 'khoan',
+        ordinal: '1',
+      });
+      expect(dieu.children[0].textContent).toContain('<table>');
+      expect(dieu.children[0].textContent).toContain(
+        '2. Dòng này lẽ ra là Khoản 2 nhưng bảng chưa đóng.',
+      );
+    });
+
+    it('a <table> line appearing inside an open Phụ lục is appended to the annex as-is (the annex path consumes lines before any structural check)', () => {
+      const fullText = [
+        'Phụ lục I',
+        'BIỂU THUẾ',
+        '<table>',
+        '<tr><th>Mã</th><th>Thuế suất</th></tr>',
+        '<tr><td>01</td><td>10%</td></tr>',
+        '</table>',
+        'Phụ lục II',
+        'DANH MỤC KHÁC',
+      ].join('\n');
+
+      const roots = parseDocumentBody(fullText);
+
+      expect(roots).toHaveLength(2);
+      // "BIỂU THUẾ" is consumed as the annex's heading (resolveHeading),
+      // same as "DANH MỤC I" in the sibling test above — not text content.
+      expect(roots[0]).toMatchObject({
+        nodeType: 'phu_luc',
+        ordinal: '1',
+        heading: 'BIỂU THUẾ',
+      });
+      expect(roots[0].textContent).toBe(
+        [
+          '<table>',
+          '<tr><th>Mã</th><th>Thuế suất</th></tr>',
+          '<tr><td>01</td><td>10%</td></tr>',
+          '</table>',
+        ].join('\n'),
+      );
+      // A DIFFERENT-numeral Phụ lục still opens its own node right after.
+      expect(roots[1]).toMatchObject({
+        nodeType: 'phu_luc',
+        ordinal: '2',
+        heading: 'DANH MỤC KHÁC',
+      });
+    });
+
+    it('does not treat a stray </table> (no matching open) as a structural line — appended as ordinary text', () => {
+      const fullText = [
+        'Điều 1. Nội dung',
+        '1. Đoạn văn trước bảng.',
+        '</table>',
+        '2. Đoạn văn sau.',
+      ].join('\n');
+
+      const [dieu] = parseDocumentBody(fullText);
+
+      // Both real Khoản open normally; the stray </table> is just text on
+      // Khoản 1 (HTML_TABLE_CLOSE is only consulted while inHtmlTable).
+      expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2']);
+      expect(dieu.children[0].textContent).toBe(
+        'Đoạn văn trước bảng.\n</table>',
+      );
+    });
+  });
+});
+
+describe('countDieuNodes', () => {
+  it('returns 0 for an empty tree', () => {
+    expect(countDieuNodes([])).toBe(0);
+  });
+
+  it('counts root-level Điều nodes', () => {
+    const fullText = ['Điều 1. Test', '1. Nội dung.', 'Điều 2. Test 2'].join(
+      '\n',
+    );
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(2);
+  });
+
+  it('counts Điều nodes nested under Chương/Phần', () => {
+    const fullText = [
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      'Điều 2. Test 2',
+      'CHƯƠNG II. Điều khoản thi hành',
+      'Điều 3. Test 3',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(3);
+  });
+
+  it('returns 0 for a tree with real structure but no Điều at all — the Gate 3 "cấu trúc lạ" case (263/2025/QH15)', () => {
+    // Mirrors document-node-parser-edge-cases.md #14: a resolution body
+    // whose numbered items never open an Điều/Khoản/Điểm container, so
+    // KHOAN_PATTERN never matches and the lines fall through unattached —
+    // only the trailing Phụ lục actually parses into a real node.
+    const fullText = [
+      'QUYẾT NGHỊ:',
+      '1. Quốc hội ghi nhận, đánh giá cao nỗ lực của Chính phủ.',
+      '2.1. Lĩnh vực tài chính',
+      'PHỤ LỤC',
+      'Danh mục kèm theo',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(countDieuNodes(roots)).toBe(0);
+    expect(roots.some((r) => r.nodeType === 'phu_luc')).toBe(true);
+  });
+
+  it('counts Điều nodes anywhere in the tree, not just direct roots', () => {
+    const fullText = [
+      'PHẦN I',
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      '1. Khoản một.',
+      'a) Điểm a.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(roots).toHaveLength(1);
+    expect(roots[0].nodeType).toBe('phan');
+    expect(countDieuNodes(roots)).toBe(1);
+  });
+});
+
+describe('detectDuplicateOrdinals', () => {
+  it('returns false for an empty tree', () => {
+    expect(detectDuplicateOrdinals([])).toBe(false);
+  });
+
+  it('returns false for a well-formed document with no colliding siblings', () => {
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      'Điều 2. Test 2',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(detectDuplicateOrdinals(roots)).toBe(false);
+  });
+
+  it('returns true when a table-misread Khoản collides with a real sibling (dedupeOrdinal fired)', () => {
+    // Mirrors dedupeOrdinal's own documented root cause: a genuine parse
+    // failure produces a second "1." sibling under the same Điều, which
+    // dedupeOrdinal papers over with a "1_2" suffix rather than colliding.
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      '1. Khoản một lặp lại do lỗi cào.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    const dieu = roots[0];
+    expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2', '1_2']);
+    expect(detectDuplicateOrdinals(roots)).toBe(true);
+  });
+
+  it('returns false when the "duplicate" Khoản is actually a quoted citation (excluded by design)', () => {
+    // §12c: the quoted target text's own "1." never reaches openNode/
+    // dedupeOrdinal at all — it's appended as inert text on the still-open
+    // citing Khoản — so the real post-quote "2." doesn't collide with
+    // anything despite the visible text repeating the digit "1".
+    const fullText = [
+      'Điều 1. Test',
+      '1. Khoản một.',
+      'Sửa đổi, bổ sung như sau:',
+      '"1. Khoản một trong đoạn trích dẫn."',
+      '2. Khoản hai thực.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    const dieu = roots[0];
+    expect(dieu.children.map((c) => c.ordinal)).toEqual(['1', '2']);
+    expect(detectDuplicateOrdinals(roots)).toBe(false);
+  });
+
+  it('detects a collision nested arbitrarily deep in the tree', () => {
+    const fullText = [
+      'PHẦN I',
+      'CHƯƠNG I. Quy định chung',
+      'Điều 1. Test',
+      '1. Khoản một.',
+      '2. Khoản hai.',
+      '1. Khoản một lặp lại.',
+    ].join('\n');
+    const roots = parseDocumentBody(fullText);
+    expect(detectDuplicateOrdinals(roots)).toBe(true);
   });
 });

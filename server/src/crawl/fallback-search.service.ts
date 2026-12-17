@@ -6,9 +6,17 @@ import type {
 } from './vbpl-document.interface';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
 import type { ChinhPhuSearchResult } from './chinhphu-search.interface';
+import { CongbaoDiscoveryService } from './congbao-discovery.service';
+import { looksLikeCitation } from './congbao-citation-type.util';
+
+export interface CongbaoFallbackSearchResult {
+  total: number;
+  items: Array<{ sourceUrl: string; citation: string }>;
+}
 
 export type FallbackSearchResult =
   | { source: 'vbpl.vn'; result: VbplSearchResult }
+  | { source: 'congbao.chinhphu.vn'; result: CongbaoFallbackSearchResult }
   | { source: 'vanban.chinhphu.vn'; result: ChinhPhuSearchResult };
 
 /** "DD/MM/YYYY" -> "YYYY", or undefined if unparseable. */
@@ -39,6 +47,7 @@ export class FallbackSearchService {
   constructor(
     private readonly crawlService: CrawlService,
     private readonly chinhPhuSearch: ChinhPhuSearchService,
+    private readonly congbaoDiscovery: CongbaoDiscoveryService,
   ) {}
 
   async search(filters: VbplSearchFilters): Promise<FallbackSearchResult> {
@@ -50,6 +59,30 @@ export class FallbackSearchService {
     this.logger.log(
       `vbpl.vn returned 0 matches for ${JSON.stringify(filters)} — falling back to vanban.chinhphu.vn`,
     );
+
+    // congbao has no free-text search — this fallback only fires for a
+    // citation-shaped keyword, a narrower condition than the full cascade
+    // (see docs/plan/stage-a-implementation-plan.md's Phase 3, "3-way
+    // fallback" bullet).
+    if (filters.keyword && looksLikeCitation(filters.keyword)) {
+      const url = await this.congbaoDiscovery.resolveCitationUrl(
+        filters.keyword,
+        this.deriveIssuedYearAsNumber(filters),
+      );
+      if (url) {
+        return {
+          source: 'congbao.chinhphu.vn',
+          result: {
+            total: 1,
+            items: [{ sourceUrl: url, citation: filters.keyword }],
+          },
+        };
+      }
+      this.logger.log(
+        `congbao found no match for citation-shaped keyword "${filters.keyword}" — falling through to vanban.chinhphu.vn`,
+      );
+    }
+
     if (filters.issuingBodies && filters.issuingBodies.length > 1) {
       this.logger.warn(
         `${filters.issuingBodies.length} issuingBodies were requested, but vanban.chinhphu.vn's org filter only supports one — using "${filters.issuingBodies[0]}", dropping the rest for the fallback.`,
@@ -87,6 +120,14 @@ export class FallbackSearchService {
       );
     }
     return fromYear ?? toYear;
+  }
+
+  /** Same derivation as deriveIssuedYear, as a number for CongbaoDiscoveryService.resolveCitationUrl's `issuingYear` param. */
+  private deriveIssuedYearAsNumber(
+    filters: VbplSearchFilters,
+  ): number | undefined {
+    const year = this.deriveIssuedYear(filters);
+    return year ? Number(year) : undefined;
   }
 
   /**

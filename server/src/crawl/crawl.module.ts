@@ -1,18 +1,23 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { VanBanChinhPhuClientService } from '../download/vanban-chinh-phu-client.service';
 import { JobQueueModule } from '../job-queue/job-queue.module';
+import { DocumentProcessorHandoffQueueModule } from '../job-queue/document-processor-handoff-queue.module';
 import { ChinhPhuDocumentRepository } from '../persistence/chinhphu-document.repository';
+import { CongbaoDocumentRepository } from '../persistence/congbao-document.repository';
 import { DbModule } from '../persistence/db.module';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
 import { DocumentRepository } from '../persistence/document.repository';
+import { PipelineLogModule } from '../pipeline-log/pipeline-log.module';
+import { TextExtractionModule } from '../text-extraction/text-extraction.module';
 import { ChinhPhuCrawlService } from './chinhphu-crawl.service';
 import { ChinhPhuSearchService } from './chinhphu-search.service';
+import { CongbaoClientService } from './congbao-client.service';
+import { CongbaoCrawlService } from './congbao-crawl.service';
+import { CongbaoDiscoveryService } from './congbao-discovery.service';
+import { CongbaoListingClientService } from './congbao-listing-client.service';
 import { CrawlController } from './crawl.controller';
 import { CrawlService } from './crawl.service';
-import {
-  DOCUMENT_TEXT_EXTRACTOR,
-  NullDocumentTextExtractor,
-} from './document-text-extractor';
+import { DocumentSyncCascadeService } from './document-sync-cascade.service';
 import { FallbackSearchService } from './fallback-search.service';
 import { VbplClientService } from './vbpl-client.service';
 import { VbplSitemapService } from './vbpl-sitemap.service';
@@ -54,9 +59,41 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
  * cancels jobs through JobQueueService, and JobWorkerService (inside
  * JobQueueModule) calls back into CrawlService to actually run them, a
  * genuine two-way dependency (see job-queue.module.ts's own comment).
+ *
+ * Also owns congbao.chinhphu.vn (Phase 2 of
+ * docs/plan/stage-a-implementation-plan.md) — CongbaoClientService (a real
+ * headless browser, same as vbpl.vn — see its own doc comment for why),
+ * CongbaoCrawlService, and CongbaoDocumentRepository (persistence/). Reuses
+ * DocumentRepository.upsertRelations directly (widened to a minimal
+ * RelationSource shape) instead of a third relation-writer, since congbao —
+ * unlike vanban.chinhphu.vn — has a real, curated relations graph.
+ * CongbaoListingClientService (plain fetch, no browser) +
+ * CongbaoDiscoveryService resolve a bare citation to a congbao URL via
+ * binary search over its category-listing pages (Phase 3) —
+ * DocumentSyncCascadeService composes all three sources'
+ * `syncDocumentByCitation` methods into the one citation-driven cascade
+ * `CrawlController`'s `POST /crawl/citation`/`POST /crawl/citation/batch`
+ * expose; the old per-source/per-URL/bulk routes are gone (see
+ * CrawlController's own doc comment).
+ *
+ * Phase 4 of docs/plan/stage-a-implementation-plan.md swapped
+ * DOCUMENT_TEXT_EXTRACTOR's provider from NullDocumentTextExtractor to the
+ * document-processor handoff queue (DocumentProcessorHandoffQueueModule, exporting the token
+ * bound to DocumentProcessorHandoffQueueService — see that module's own doc comment
+ * for why a queue sits behind the same token instead of calling document-processor
+ * in-process) — both CrawlService (vbpl.vn's Gate 2 fallback) and
+ * ChinhPhuCrawlService (vanban.chinhphu.vn's unconditional handoff) inject
+ * it, plus TextExtractionModule's DocumentDownloadService to fetch raw
+ * bytes into `temp/` before handing off.
  */
 @Module({
-  imports: [DbModule, forwardRef(() => JobQueueModule)],
+  imports: [
+    DbModule,
+    PipelineLogModule,
+    forwardRef(() => JobQueueModule),
+    TextExtractionModule,
+    DocumentProcessorHandoffQueueModule,
+  ],
   controllers: [CrawlController],
   providers: [
     VbplClientService,
@@ -68,9 +105,19 @@ import { VbplSitemapService } from './vbpl-sitemap.service';
     ChinhPhuDocumentRepository,
     ChinhPhuCrawlService,
     ChinhPhuSearchService,
+    CongbaoClientService,
+    CongbaoDocumentRepository,
+    CongbaoCrawlService,
+    CongbaoListingClientService,
+    CongbaoDiscoveryService,
+    DocumentSyncCascadeService,
     FallbackSearchService,
-    { provide: DOCUMENT_TEXT_EXTRACTOR, useClass: NullDocumentTextExtractor },
   ],
-  exports: [VbplClientService, VbplSitemapService, CrawlService],
+  exports: [
+    VbplClientService,
+    VbplSitemapService,
+    CrawlService,
+    DocumentSyncCascadeService,
+  ],
 })
 export class CrawlModule {}

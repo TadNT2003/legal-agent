@@ -3,9 +3,17 @@
 # Legistration files
 laws/
 
+# Stage A cascade fallback-download scratch space (server/temp/)
+temp/
+
+# docker-compose.test.yml's own isolated laws/log/temp bind mounts
+test-data/
+
 # Local files
 .playwright-mcp/
 .vscode/
 
 # Logs
 *.log
+log/*.jsonl
+docs/legal-document-catalog.json

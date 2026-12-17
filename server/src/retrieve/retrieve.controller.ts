@@ -75,8 +75,7 @@ export class RetrieveController {
     name: 'documentId',
     required: true,
     type: String,
-    description:
-      'Document UUID (from `GET /retrieve` results or crawl sync).',
+    description: 'Document UUID (from `GET /retrieve` results or crawl sync).',
     example: 'bd76b9be-5fb6-45c4-9e32-5d16b7866445',
   })
   @ApiOkResponse({ type: RetrieveNodeResponseDto })

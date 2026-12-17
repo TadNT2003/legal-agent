@@ -17,6 +17,9 @@ jest.mock('bullmq', () => ({
 jest.mock('../crawl/crawl.service', () => ({
   CrawlService: jest.fn(),
 }));
+jest.mock('../crawl/document-sync-cascade.service', () => ({
+  DocumentSyncCascadeService: jest.fn(),
+}));
 
 import { JobWorkerService } from './job-worker';
 
@@ -40,6 +43,7 @@ describe('JobWorkerService', () => {
     updateDocumentsBatch: jest.Mock;
     searchAndSyncDocuments: jest.Mock;
   };
+  let mockCascadeService: { syncByCitationsBatch: jest.Mock };
   let worker: JobWorkerService;
 
   beforeEach(() => {
@@ -51,7 +55,12 @@ describe('JobWorkerService', () => {
       updateDocumentsBatch: jest.fn(),
       searchAndSyncDocuments: jest.fn(),
     };
-    worker = new JobWorkerService(MOCK_CONFIG, mockCrawlService as any);
+    mockCascadeService = { syncByCitationsBatch: jest.fn() };
+    worker = new JobWorkerService(
+      MOCK_CONFIG,
+      mockCrawlService as any,
+      mockCascadeService as any,
+    );
     worker.onModuleInit();
   });
 
@@ -162,6 +171,22 @@ describe('JobWorkerService', () => {
       processed: 3,
       total: 10,
     });
+  });
+
+  it('dispatches a cascadeSyncBatch job to DocumentSyncCascadeService.syncByCitationsBatch', async () => {
+    mockCascadeService.syncByCitationsBatch.mockResolvedValue({
+      totalCitations: 2,
+    });
+    const citations = [{ citation: 'a' }, { citation: 'b' }];
+    const job = makeJobMock({ type: 'cascadeSyncBatch', citations });
+
+    const result = await capturedProcessor!(job);
+
+    expect(mockCascadeService.syncByCitationsBatch).toHaveBeenCalledWith(
+      citations,
+      expect.objectContaining({ onProgress: expect.any(Function) }),
+    );
+    expect(result).toEqual({ totalCitations: 2 });
   });
 
   it('closes the worker on module destroy', async () => {

@@ -2,12 +2,35 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import {
+  countDieuNodes,
   parseDocumentBody,
   type DocumentTextSource,
   type ParsedDocumentNode,
 } from '../crawl/document-node.parser';
 import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, documentNode } from './schema';
+
+/**
+ * Thrown by a syncDocument/updateDocumentByUrl caller (crawl.service.ts,
+ * chinhphu-crawl.service.ts) — never by syncNodes itself, which only
+ * *returns* `{ outcome: 'rejected', reason }` — when it wants Gate 3's
+ * rejection to roll back the whole transaction (document row included),
+ * per docs/plan/stage-a-implementation-plan.md decision 1. A small typed
+ * sentinel rather than a plain Error so the caller's own catch can
+ * distinguish "Gate 3 rejected this" from a genuine unexpected parse bug
+ * (which must NOT roll back an otherwise-successful document upsert).
+ */
+export class NodeSyncRejectedError extends Error {
+  constructor(public readonly reason: string) {
+    super(reason);
+    this.name = 'NodeSyncRejectedError';
+  }
+}
+
+export type SyncNodesResult =
+  | { outcome: 'synced'; nodeCount: number }
+  | { outcome: 'empty' }
+  | { outcome: 'rejected'; reason: string };
 
 interface DocumentMeta {
   status: (typeof document.$inferSelect)['status'];
@@ -69,6 +92,11 @@ export function sanitizeOrdinalForLtree(ordinal: string): string {
 export class DocumentNodeRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDb) {}
 
+  /** See DocumentRepository.withTx's own doc comment — same mechanism. */
+  withTx(tx: DrizzleDb): DocumentNodeRepository {
+    return new DocumentNodeRepository(tx);
+  }
+
   /**
    * Rebuilds a document's document_node tree from its scraped full text.
    * No per-node amendment diffing exists yet (needs the CDC pipeline), so a
@@ -78,35 +106,62 @@ export class DocumentNodeRepository {
    * already has nodes (this also backfills documents synced before this
    * feature existed, on their next re-sync, without a one-off migration
    * script).
+   *
+   * Gate 3 ("cấu trúc lạ", docs/proposal/scraping-pipeline-stage-a-design.md):
+   * a parsed tree with zero `dieu` nodes despite real body text existing is
+   * rejected *before any write* — the caller (crawl.service.ts,
+   * chinhphu-crawl.service.ts) runs this inside a transaction and turns a
+   * `rejected` outcome into a rollback of the document row too, per
+   * docs/plan/stage-a-implementation-plan.md decision 1. `parsed.fullText
+   * === null` (no body text at all — see DocumentTextSource's own doc
+   * comment) is a different, legitimate state and is never rejected: Gate 3
+   * only applies once real text was actually parsed into a tree.
    */
   async syncNodes(
     documentId: string,
     parsed: DocumentTextSource,
     contentChanged: boolean,
-  ): Promise<void> {
-    if (!contentChanged && (await this.hasNodes(documentId))) return;
+  ): Promise<SyncNodesResult> {
+    if (!contentChanged) {
+      const existingCount = await this.countNodes(documentId);
+      if (existingCount > 0) {
+        return { outcome: 'synced', nodeCount: existingCount };
+      }
+    }
+
+    if (parsed.fullText === null) {
+      await this.db
+        .delete(documentNode)
+        .where(eq(documentNode.documentId, documentId));
+      return { outcome: 'empty' };
+    }
+
+    const tree = parseDocumentBody(parsed.fullText);
+    if (countDieuNodes(tree) === 0) {
+      return {
+        outcome: 'rejected',
+        reason:
+          'cấu trúc lạ: 0 Điều node found after parsing the document body',
+      };
+    }
 
     const meta = await this.fetchDocumentMeta(documentId);
-    // Null fullText means vbpl.vn has no "Nội dung" tab for this document at
-    // all (see ParsedVbplDocument.fullText) — there is no body text to parse,
-    // not a parsing failure, so the tree is legitimately empty.
-    const tree =
-      parsed.fullText === null ? [] : parseDocumentBody(parsed.fullText);
-
     await this.db
       .delete(documentNode)
       .where(eq(documentNode.documentId, documentId));
+    let nodeCount = 0;
     for (const root of tree) {
-      await this.insertNode(documentId, null, null, root, meta);
+      nodeCount += await this.insertNode(documentId, null, null, root, meta);
     }
+    return { outcome: 'synced', nodeCount };
   }
 
-  private async hasNodes(documentId: string): Promise<boolean> {
-    const existing = await this.db.query.documentNode.findFirst({
+  private async countNodes(documentId: string): Promise<number> {
+    const existing = await this.db.query.documentNode.findMany({
       where: eq(documentNode.documentId, documentId),
       columns: { id: true },
     });
-    return existing !== undefined;
+    return existing.length;
   }
 
   private async fetchDocumentMeta(documentId: string): Promise<DocumentMeta> {
@@ -125,13 +180,14 @@ export class DocumentNodeRepository {
     };
   }
 
+  /** Returns the number of nodes inserted in this subtree (itself + every descendant), so syncNodes can report an accurate total. */
   private async insertNode(
     documentId: string,
     parentId: string | null,
     parentPath: string | null,
     node: ParsedDocumentNode,
     meta: DocumentMeta,
-  ): Promise<void> {
+  ): Promise<number> {
     const segment = `${node.nodeType}${sanitizeOrdinalForLtree(node.ordinal)}`;
     const path = parentPath ? `${parentPath}.${segment}` : segment;
 
@@ -153,9 +209,17 @@ export class DocumentNodeRepository {
       })
       .returning({ id: documentNode.id });
 
+    let count = 1;
     for (const child of node.children) {
-      await this.insertNode(documentId, inserted.id, path, child, meta);
+      count += await this.insertNode(
+        documentId,
+        inserted.id,
+        path,
+        child,
+        meta,
+      );
     }
+    return count;
   }
 
   /**

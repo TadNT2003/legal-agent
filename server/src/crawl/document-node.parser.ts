@@ -135,6 +135,18 @@ const DIEM_PATTERN = /^([a-zđ])\)\s*(.*)$/iu;
 // it — same "suppress, don't reconstruct" trade-off as everywhere else in
 // this file: the whole line becomes inert body text on whatever node is
 // currently open instead of opening (and colliding as) a fake Khoản.
+//
+// RETIRED-PRIMARY for the new VLM/text-processing pipeline (see
+// docs/proposal/Pipeline cào dữ liệu văn bản pháp luật.jpg): documents with
+// tables now flow through a document-processing step that emits the table as
+// a real `<table>` HTML block, which the inHtmlTable state below (not this
+// heuristic) is the primary handler for. This function is retained as a
+// fallback for the two paths that still deliver flattened text to this
+// parser: (a) the original vbpl.vn scrape path (fullText is plain
+// innerText, no HTML at all), and (b) any VLM output where the model failed
+// to wrap a table in `<table>` and the flattening slipped through
+// normalization. Removing it would re-expose path (a) to the original §12b
+// fake-Khoản bug.
 function looksLikeTableFragment(line: string, khoanRemainder: string): boolean {
   return line.includes('\t') || /^[\d.,]+$/.test(khoanRemainder.trim());
 }
@@ -160,8 +172,20 @@ const PHU_LUC_PATTERN = /^(Phụ\s+lục)\s*([IVXLCDM]*)\b[.:]?\s*(.*)$/iu;
 // matches, but "QCVN 01:2026/BXD do Viện Quy hoạch..." (a self-citation
 // inside the annex's own running prose, confirmed appearing repeatedly in
 // real QCVN body text) does not.
+//
+// docs/monitoring/document-node-parser-edge-cases.md #15: a third annex
+// shape, found only after fixing #13's VLM line-wrap bug on 107/2016/QH13
+// unmasked it — the tariff-schedule appendix titles this Luật actually
+// uses ("BIỂU THUẾ XUẤT KHẨU", "BIỂU THUẾ NHẬP KHẨU ƯU ĐÃI", ...) matched
+// none of the existing alternatives (not "Phụ lục", not "Biểu số/mẫu" —
+// "Biểu thuế" is a different word), so the real signature block correctly
+// engaged footer-suppression but nothing ever re-opened it, and the whole
+// ~61K-char tariff table was silently dropped. `.{0,40}` (same
+// generic-trailing-text idiom as TABLE_HEADER_PATTERN below) rather than
+// the code-suffix shape used for QCVN/TCVN/Biểu số, since these are full
+// Vietnamese title phrases ("... ƯU ĐÃI ĐẶC BIỆT"), not alphanumeric codes.
 const ANNEX_RESTART_PATTERN =
-  /^(?:CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM|(?:Biểu\s+(?:số|mẫu)|Mẫu\s+số|QCVN|TCVN)\s*[\dA-ZĐ][\dA-ZĐ.:/-]*)\s*$/iu;
+  /^(?:CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM|(?:Biểu\s+(?:số|mẫu)|Mẫu\s+số|QCVN|TCVN)\s*[\dA-ZĐ][\dA-ZĐ.:/-]*|Biểu\s+thuế\s*.{0,40})\s*$/iu;
 
 // Điều 71 khoản 2 h-k, Nghị định 78/2025/NĐ-CP (chữ ký/dấu/nơi nhận) —
 // database-design.md §1a: this administrative/signature block has no
@@ -207,6 +231,14 @@ const SIGNATURE_TITLE_PATTERN =
 // 2026-08-07/08 updates), not exhaustive — a table using none of these
 // words falls back to the dedupeOrdinal backstop below (uniqueness-safe,
 // not actually suppressed).
+//
+// RETIRED-PRIMARY for the new VLM/text-processing pipeline: a table that
+// made it through normalization as a real `<table>` block is handled by
+// inHtmlTable (see the patterns below this one) — its header row arrives as
+// `<th>...` inside the block and is appended verbatim, never reaching
+// isTableHeader. This vocabulary check is retained for the same two
+// fallback paths as looksLikeTableFragment above (original vbpl.vn flat
+// scrape, or a VLM table that failed to wrap and leaked out as plain text).
 const TABLE_HEADER_PATTERN =
   /^(?:Đơn\s+vị\s+tính|Thứ\s+tự|Số\s+thứ\s+tự|Loại\s+đất|Bậc)\s*[:.]?\s*.{0,30}$/iu;
 // STT/TT checked case-sensitively (uppercase only) — as a bare 2-3 letter
@@ -218,6 +250,34 @@ function isTableHeader(line: string): boolean {
     TABLE_HEADER_PATTERN.test(line) || TABLE_HEADER_ABBREV_PATTERN.test(line)
   );
 }
+
+// New VLM/text-processing pipeline (docs/proposal/Pipeline cào dữ liệu văn
+// bản pháp luật.jpg): a document with tables is routed through a
+// document-processing step whose output is HTML — but normalization
+// (see docs/Một số câu hỏi về luồng xử lí văn b.txt, 1e) strips EVERY tag
+// except the table's own, so the only markup this parser can ever see is
+// the table block itself: <table> ... <tr> ... <th>/<td> ... </table>
+// (rowspan/colspan attributes allowed, since the VLM is prompted to emit
+// them for merged cells — docs/Một số câu hỏi về luồng xử lí văn b.txt 1f,
+// docling's export_to_html() note). No <p>, <h1>, <h2>, <br>, etc. can
+// appear: those are stripped before the text reaches this function.
+//
+// The block is a REAL structural table (row/column layout the VLM actually
+// recovered), unlike §12b's flattened-table fallback above — so it is NOT
+// suppressed: every line from <table> through </table> is appended
+// verbatim to the currently-open node's text_content (which is why the
+// repository's schema keeps text_content as free text, not a strict
+// line-list). This lets a downstream projector parse the <table> into
+// structured cells if it ever needs to, instead of the "suppress, don't
+// reconstruct" trade-off the flattened path was forced into.
+//
+// A malformed/unclosed <table> (no </table> anywhere) would absorb the
+// rest of the document the same way §12c's unclosed quote does — same
+// deliberate, acknowledged posture (no line cap, revisit if a real corpus
+// example surfaces it; normalization is the layer responsible for well-
+// formedness, not this parser).
+const HTML_TABLE_OPEN = /^<table\b/i;
+const HTML_TABLE_CLOSE = /^<\/table\s*>/i;
 
 // §17's "un-modeled outer list grouping" cause: some older administrative
 // and tax decrees group Khoản-numbered content under a category heading —
@@ -422,6 +482,64 @@ function resolveHeading(
   return [next.trim(), 1];
 }
 
+/**
+ * Recursive count of `dieu` nodes anywhere in the tree (any depth, not just
+ * root) — Gate 3's ("cấu trúc lạ") own building block, see
+ * document-node.repository.ts's syncNodes and
+ * docs/proposal/scraping-pipeline-stage-a-design.md. Any Vietnamese QPPL
+ * document must have at least one Điều; a real document whose parsed tree
+ * has zero means the parser silently failed to recognize the document's
+ * structure (confirmed live on 263/2025/QH15 — see
+ * docs/monitoring/document-node-parser-edge-cases.md #14), not that the
+ * document legitimately has none.
+ */
+export function countDieuNodes(tree: ParsedDocumentNode[]): number {
+  let count = 0;
+  for (const node of tree) {
+    if (node.nodeType === 'dieu') count += 1;
+    count += countDieuNodes(node.children);
+  }
+  return count;
+}
+
+/**
+ * Gate 2's own building block (docs/proposal/scraping-pipeline-stage-a-design.md
+ * §3, "Trùng lặp Điều/Khoản") — true when a dieu/khoan node anywhere in the
+ * tree carries a dedupeOrdinal-assigned `_2`/`_3`/... suffix, the only way
+ * such an ordinal ever contains an underscore (ordinals are otherwise plain
+ * digits/letters — see dedupeOrdinal's own doc comment). This is a reliable
+ * signal of a genuine parse failure dedupeOrdinal had to paper over — it is
+ * the caller's job (crawl.service.ts) to then decide whether to fall back to
+ * document-processor, not this function's.
+ *
+ * Content suppressed as a quoted citation (§12c), a flattened table (§12b),
+ * or an outer group (§17) is appended as inert text onto whatever node is
+ * already open — it never reaches openNode, so it never calls
+ * dedupeOrdinal and never trips this check. A document that legitimately
+ * quotes another document's numbering in full is therefore excluded
+ * automatically, exactly as the design calls for, without this function
+ * needing any quote-awareness of its own.
+ *
+ * Scoped to dieu/khoan (not diem/phu_luc), matching the design's own
+ * "Trùng lặp Điều/Khoản" wording — a whole-document Điều/Chương/Phần repeat
+ * is in practice never reachable here at all, since wouldRestartDocumentWide
+ * diverts it to a generic annex before openNode/dedupeOrdinal ever run; the
+ * dieu branch below is a defensive check for that node type, not a case
+ * expected to actually fire.
+ */
+export function detectDuplicateOrdinals(tree: ParsedDocumentNode[]): boolean {
+  for (const node of tree) {
+    if (
+      (node.nodeType === 'dieu' || node.nodeType === 'khoan') &&
+      /_\d+$/.test(node.ordinal)
+    ) {
+      return true;
+    }
+    if (detectDuplicateOrdinals(node.children)) return true;
+  }
+  return false;
+}
+
 export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // §16 (docs/monitoring/law-index-flagged-documents.md): some documents'
   // scraped fullText is Unicode NFD (combining marks decomposed, e.g. "ề" =
@@ -474,6 +592,14 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
   // container already resets `stack` via openNode: whatever table/quote was
   // in progress can't span past a real structural boundary.
   let inTable = false;
+  // See HTML_TABLE_OPEN/HTML_TABLE_CLOSE above — true from the line
+  // containing <table> through the line containing </table>; every line in
+  // between is appended verbatim, no structural suppression at all. Reset
+  // at the same container boundaries as inTable (a table can't span a real
+  // structural boundary — a <table> line appearing after a new Điều heading
+  // without a closing </table> is malformed input for the same reason an
+  // unclosed quote is).
+  let inHtmlTable = false;
   let quoteDepth = 0;
   let pendingQuoteCitation = false;
   // §12c, multi-target citing sentences: "Điều X được sửa đổi, bổ sung
@@ -689,6 +815,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     if (phuLucMatch) {
       inFooter = false;
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -701,6 +828,18 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     }
 
     if (inFooter) {
+      // A <table> block can sit directly after the footer with no
+      // ANNEX_RESTART_PATTERN title line between them (a document whose
+      // entire remaining body IS a table — the VLM emits the block with no
+      // preceding title prose). inHtmlTable then carries it to the end of
+      // the document, the same acknowledged malformed-input posture as
+      // §12c's unclosed quote.
+      if (HTML_TABLE_OPEN.test(line)) {
+        stack.length = 0;
+        inHtmlTable = true;
+        openGenericAnnex(line);
+        continue;
+      }
       if (ANNEX_RESTART_PATTERN.test(line)) {
         stack.length = 0;
         openGenericAnnex(line);
@@ -709,9 +848,35 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       continue; // dropped — signature/routing block, see FOOTER_START_PATTERN
     }
 
-    if (FOOTER_START_PATTERN.test(line) || SIGNATURE_TITLE_PATTERN.test(line)) {
+    // Gated on real structural content already having been opened
+    // (roots/stack non-empty) — confirmed live on 16/2013/QĐ-TTg and, by
+    // extension, effectively every Quyết định của Thủ tướng Chính phủ
+    // (tier-5/6 evaluation, 2026-09-08): SIGNATURE_TITLE_PATTERN's "THỦ
+    // TƯỚNG(\s+CHÍNH\s+PHỦ)?" alternative — meant to catch the CLOSING
+    // "(signed) Thủ tướng" line above the signer's name — matches equally
+    // well against the document's own LETTERHEAD line 1 ("THỦ TƯỚNG CHÍNH
+    // PHỦ"), which precedes any real content. Without this gate, line 1
+    // alone flips inFooter true before a single Chương/Điều is ever seen,
+    // so the immediately-following Quốc hiệu line ("CỘNG HÒA XÃ HỘI CHỦ
+    // NGHĨA VIỆT NAM") then matches ANNEX_RESTART_PATTERN's first
+    // alternative and reopens everything — the ENTIRE real body, Chương/
+    // Điều headings included — as one opaque phu_luc node's raw text,
+    // which Gate 3 then rejects outright ("0 Điều node found"). Luật/Nghị
+    // quyết (letterhead "QUỐC HỘI") and Nghị định (letterhead "CHÍNH PHỦ"
+    // alone, no "THỦ TƯỚNG" prefix) never collide with this pattern, which
+    // is why the tier-1/2 evaluation never surfaced it. A genuine closing
+    // signature line can only legitimately follow real substantive
+    // content, so requiring at least one structural node first cleanly
+    // separates "top of document" from "true closing signature" without
+    // having to enumerate every possible letterhead phrase.
+    const hasOpenedStructuralContent = stack.length > 0 || roots.length > 0;
+    if (
+      hasOpenedStructuralContent &&
+      (FOOTER_START_PATTERN.test(line) || SIGNATURE_TITLE_PATTERN.test(line))
+    ) {
       inFooter = true;
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -769,6 +934,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     const dieuMatch = line.match(DIEU_KHOAN_PATTERN);
     if (dieuMatch) {
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -792,6 +958,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     const phanChuongMatch = line.match(PHAN_CHUONG_PATTERN);
     if (phanChuongMatch) {
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -819,6 +986,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     const tieuMucMatch = line.match(TIEU_MUC_PATTERN);
     if (tieuMucMatch) {
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -841,6 +1009,7 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
     const mucMatch = line.match(MUC_PATTERN);
     if (mucMatch) {
       inTable = false;
+      inHtmlTable = false;
       quoteDepth = 0;
       pendingQuoteCitation = false;
       seenGroupMarker = false;
@@ -857,6 +1026,27 @@ export function parseDocumentBody(fullText: string): ParsedDocumentNode[] {
       const [heading, skip] = resolveHeading(mucMatch[3], lines, i);
       i += skip;
       openNode('muc', newNode('muc', ordinal, label, heading));
+      continue;
+    }
+
+    // New VLM/text-processing pipeline (see HTML_TABLE_OPEN above): a real
+    // <table> block is appended verbatim, line for line, to the currently-
+    // open node — NOT suppressed, because unlike §12b's flattened fallback
+    // this is genuine recovered structure (row/column layout) that a
+    // downstream projector can still parse out of text_content. The closing
+    // tag's line still counts as part of the block (appended, then the flag
+    // drops) so the stored text is a complete, well-formed <table>...</table>
+    // unit, not a truncated one.
+    if (inHtmlTable) {
+      const current = stack[stack.length - 1]?.node;
+      if (current) appendText(current, line);
+      if (HTML_TABLE_CLOSE.test(line)) inHtmlTable = false;
+      continue;
+    }
+    if (HTML_TABLE_OPEN.test(line)) {
+      inHtmlTable = true;
+      const current = stack[stack.length - 1]?.node;
+      if (current) appendText(current, line);
       continue;
     }
 

@@ -5,11 +5,17 @@ describe('FallbackSearchService', () => {
   let service: FallbackSearchService;
   let mockCrawlService: jest.Mocked<any>;
   let mockChinhPhuSearch: jest.Mocked<any>;
+  let mockCongbaoDiscovery: jest.Mocked<any>;
 
   beforeEach(() => {
     mockCrawlService = { searchDocuments: jest.fn() };
     mockChinhPhuSearch = { search: jest.fn() };
-    service = new FallbackSearchService(mockCrawlService, mockChinhPhuSearch);
+    mockCongbaoDiscovery = { resolveCitationUrl: jest.fn() };
+    service = new FallbackSearchService(
+      mockCrawlService,
+      mockChinhPhuSearch,
+      mockCongbaoDiscovery,
+    );
   });
 
   it('returns vbpl.vn results without touching vanban.chinhphu.vn when vbpl.vn has matches', async () => {
@@ -57,6 +63,73 @@ describe('FallbackSearchService', () => {
       issuedYear: '2019',
       maxResults: 20,
     });
+  });
+
+  it('falls back to congbao.chinhphu.vn when the keyword is citation-shaped and vbpl.vn misses', async () => {
+    mockCrawlService.searchDocuments.mockResolvedValue({
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      items: [],
+    });
+    mockCongbaoDiscovery.resolveCitationUrl.mockResolvedValue(
+      'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+    );
+
+    const result = await service.search({ keyword: '58/2014/NĐ-CP' });
+
+    expect(result).toEqual({
+      source: 'congbao.chinhphu.vn',
+      result: {
+        total: 1,
+        items: [
+          {
+            sourceUrl:
+              'https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-58-2014-nd-cp-5062.htm',
+            citation: '58/2014/NĐ-CP',
+          },
+        ],
+      },
+    });
+    expect(mockChinhPhuSearch.search).not.toHaveBeenCalled();
+  });
+
+  it('never tries congbao for a non-citation-shaped keyword', async () => {
+    mockCrawlService.searchDocuments.mockResolvedValue({
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      items: [],
+    });
+    mockChinhPhuSearch.search.mockResolvedValue({
+      total: 0,
+      items: [],
+      issuingBodyUnresolved: false,
+    });
+
+    await service.search({ keyword: 'Lao động' });
+
+    expect(mockCongbaoDiscovery.resolveCitationUrl).not.toHaveBeenCalled();
+  });
+
+  it('falls through to vanban.chinhphu.vn when the keyword is citation-shaped but congbao also misses', async () => {
+    mockCrawlService.searchDocuments.mockResolvedValue({
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      items: [],
+    });
+    mockCongbaoDiscovery.resolveCitationUrl.mockResolvedValue(null);
+    mockChinhPhuSearch.search.mockResolvedValue({
+      total: 1,
+      items: [{ citation: '58/2014/NĐ-CP' }],
+      issuingBodyUnresolved: false,
+    });
+
+    const result = await service.search({ keyword: '58/2014/NĐ-CP' });
+
+    expect(result.source).toBe('vanban.chinhphu.vn');
+    expect(mockChinhPhuSearch.search).toHaveBeenCalled();
   });
 
   it('derives issuedYear from issuedFrom alone when issuedTo is not set', async () => {

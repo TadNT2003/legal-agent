@@ -234,6 +234,48 @@ describe('DocumentRepository (SQLite integration)', () => {
     });
   });
 
+  describe('checkCitationGate', () => {
+    const insertDoc = (citation: string, status: string | null) => {
+      sqlite.exec(
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version, status) VALUES ('doc-1', '${citation}', 'Test', 'Luật', 'ib-1', '2025-01-01', 'v1', ${status === null ? 'NULL' : `'${status}'`})`,
+      );
+    };
+
+    it('is not blocked when no row exists for the citation', async () => {
+      const result = await repo.checkCitationGate('01/2025/QH15');
+      expect(result).toEqual({ blocked: false });
+    });
+
+    it.each(['het_hieu_luc', 'het_hieu_luc_mot_phan', 'ngung_hieu_luc'])(
+      'blocks on a terminal status (%s)',
+      async (status) => {
+        insertDoc('01/2025/QH15', status);
+        const result = await repo.checkCitationGate('01/2025/QH15');
+        expect(result.blocked).toBe(true);
+        expect(result.reason).toContain('01/2025/QH15');
+        expect(result.reason).toContain(status);
+      },
+    );
+
+    it('is not blocked when the existing row is còn hiệu lực', async () => {
+      insertDoc('01/2025/QH15', 'con_hieu_luc');
+      const result = await repo.checkCitationGate('01/2025/QH15');
+      expect(result).toEqual({ blocked: false });
+    });
+
+    it('is not blocked when the existing row has a null status (congbao/vanban-only, or a very-recent vbpl.vn document)', async () => {
+      insertDoc('01/2025/QH15', null);
+      const result = await repo.checkCitationGate('01/2025/QH15');
+      expect(result).toEqual({ blocked: false });
+    });
+
+    it('is not blocked when the existing row is chưa có hiệu lực (pending, not terminal)', async () => {
+      insertDoc('01/2025/QH15', 'chua_co_hieu_luc');
+      const result = await repo.checkCitationGate('01/2025/QH15');
+      expect(result).toEqual({ blocked: false });
+    });
+  });
+
   describe('resolveOrCreateIssuingBody', () => {
     it('creates new issuing body', async () => {
       const id = await repo.resolveOrCreateIssuingBody('Quốc hội');

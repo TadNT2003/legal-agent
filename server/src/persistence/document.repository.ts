@@ -17,6 +17,7 @@ import type {
   ParsedVbplDocument,
   VbplChangeType,
   VbplReferenceType,
+  VbplRelation,
   VbplSearchFilters,
   VbplSearchResult,
 } from '../crawl/vbpl-document.interface';
@@ -109,12 +110,28 @@ function mapValidityStatus(
   return mapped;
 }
 
+/** Minimal shape upsertRelations actually needs — see that method's own doc comment. */
+export interface RelationSource {
+  relations: VbplRelation[];
+}
+
 export interface UpsertResult {
   documentId: string | null;
   changed: boolean;
   /** Set (and documentId left null) when the document was not persisted — see upsertDocument's citation-collision handling. */
   skippedReason?: string;
 }
+
+export interface CitationGateResult {
+  blocked: boolean;
+  /** Set only when blocked. */
+  reason?: string;
+}
+
+/** See checkCitationGate's own doc comment for why this is narrower than "any non-con_hieu_luc status". */
+const GATE0_BLOCKING_STATUSES = new Set<
+  NonNullable<(typeof document.$inferSelect)['status']>
+>(['het_hieu_luc', 'het_hieu_luc_mot_phan', 'ngung_hieu_luc']);
 
 export interface ReferenceRow {
   id: string;
@@ -155,12 +172,64 @@ export class DocumentRepository {
     return this.db;
   }
 
+  /**
+   * Returns a new repository instance bound to `tx` instead of the pooled
+   * `db` — every method below reads `this.db`, so this is the whole
+   * mechanism for making them participate in a caller's transaction (see
+   * crawl.service.ts's syncDocument). No method needs its own `tx` parameter
+   * threaded through as a result.
+   */
+  withTx(tx: DrizzleDb): DocumentRepository {
+    return new DocumentRepository(tx);
+  }
+
   async findDocumentIdByCitation(citation: string): Promise<string | null> {
     const row = await this.db.query.document.findFirst({
       where: eq(document.citationId, citation),
       columns: { id: true },
     });
     return row?.id ?? null;
+  }
+
+  /**
+   * Gate 0 (docs/plan/stage-a-implementation-plan.md, Phase 3) —
+   * DocumentSyncCascadeService's genuinely pre-scrape short-circuit: a
+   * cheap citation-only SELECT, no network/browser work, run before trying
+   * any source.
+   *
+   * Blocks only on a genuinely terminal status — het_hieu_luc/
+   * het_hieu_luc_mot_phan/ngung_hieu_luc (the exact triple
+   * document.schema.ts's own `expiryDate` comment already calls "flag-worthy"
+   * alongside a NULL expiry, i.e. settled) — not on any non-`con_hieu_luc`
+   * status literally. Two real cases would break under the literal reading:
+   * `status === null` is permanent for congbao/vanban-sourced rows (neither
+   * source has a "Tình trạng hiệu lực" field at all) and also occurs for a
+   * handful of very-recently-issued vbpl.vn documents (see that column's own
+   * comment) — blocking on it would mean a citation a fallback source
+   * resolves first can *never* be tried against vbpl.vn again, defeating the
+   * cascade; `chua_co_hieu_luc` ("not yet in force") is a pending, not
+   * terminal, state that needs at least one future re-sync to ever resolve.
+   *
+   * `force` does not bypass this gate — see syncByCitation's own comment on
+   * why (force's job everywhere else in this codebase is narrowly "bypass
+   * the content-version no-op," not citation-identity integrity).
+   */
+  async checkCitationGate(citation: string): Promise<CitationGateResult> {
+    const existing = await this.db.query.document.findFirst({
+      where: eq(document.citationId, citation),
+      columns: { id: true, status: true },
+    });
+    if (
+      !existing ||
+      existing.status === null ||
+      !GATE0_BLOCKING_STATUSES.has(existing.status)
+    ) {
+      return { blocked: false };
+    }
+    return {
+      blocked: true,
+      reason: `citation "${citation}" already resolved with status "${existing.status}" — Gate 0 short-circuits the cascade rather than re-scraping a settled citation`,
+    };
   }
 
   async resolveOrCreateIssuingBody(name: string): Promise<string> {
@@ -394,10 +463,18 @@ export class DocumentRepository {
    * null-source row, and rely on that document's own future scrape to
    * report the same edge from its outbound side. This keeps every inserted
    * row anchored to a real, known document on at least one side.
+   *
+   * Parameter widened from the concrete `ParsedVbplDocument` to this minimal
+   * structural interface (Phase 2 of docs/plan/stage-a-implementation-plan.md)
+   * — the method only ever reads `parsed.relations`, so any source's own
+   * parsed-document shape satisfies this as long as it already carries
+   * `VbplRelation[]` (congbao.parser.ts maps its own 11-category taxonomy
+   * onto the same shared reference/change-type vocabulary before calling
+   * this, rather than this method growing a second relation-writer).
    */
   async upsertRelations(
     thisDocumentId: string,
-    parsed: ParsedVbplDocument,
+    parsed: RelationSource,
   ): Promise<void> {
     for (const rel of parsed.relations) {
       if (rel.thisDocIsSource) {

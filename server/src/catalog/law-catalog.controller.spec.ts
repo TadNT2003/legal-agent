@@ -209,9 +209,7 @@ describe('LawCatalogController', () => {
     });
 
     it('returns 400 when both citation and title are missing', async () => {
-      await request(app.getHttpServer())
-        .get('/catalog/documents')
-        .expect(400);
+      await request(app.getHttpServer()).get('/catalog/documents').expect(400);
     });
   });
 });
