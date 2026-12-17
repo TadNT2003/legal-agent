@@ -194,7 +194,19 @@ export class DocumentRepository {
     const enactedDate = parseVbplDate(parsed.attributes.issuedDateRaw);
     if (!enactedDate) {
       throw new Error(
-        `Document ${parsed.attributes.citation} has no parseable "Ngày ban hành" — got "${parsed.attributes.issuedDateRaw}"`,
+        `Document ${parsed.attributes.citation} has no parseable "Ngày ban hành" — got "${parsed.attributes.issuedDateRaw}". Other attributes read: ${JSON.stringify(
+          {
+            documentType: parsed.attributes.documentType,
+            issuingBody: parsed.attributes.issuingBody,
+            effectiveDate: parsed.attributes.effectiveDateRaw,
+            expiryDate: parsed.attributes.expiryDateRaw,
+            validityStatus: parsed.attributes.validityStatusRaw,
+            signerName: parsed.attributes.signerName,
+            signerTitle: parsed.attributes.signerTitle,
+            industry: parsed.attributes.industry,
+            field: parsed.attributes.field,
+          },
+        )}`,
       );
     }
 
@@ -481,9 +493,7 @@ export class DocumentRepository {
    * logic existed or was improved, and new target documents have since
    * been indexed into the database.
    */
-  async reExtractTextReferences(
-    thisDocumentId: string,
-  ): Promise<number> {
+  async reExtractTextReferences(thisDocumentId: string): Promise<number> {
     const doc = await this.db.query.document.findFirst({
       where: eq(document.id, thisDocumentId),
       columns: { citationId: true, rawSource: true },

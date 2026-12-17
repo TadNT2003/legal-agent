@@ -4,6 +4,7 @@ import {
   extractRscJsonPayload,
   normalizeCitation,
   parseAttributes,
+  isConsolidatedDocumentType,
   parseRelations,
   parseVbplDate,
   parseVbplPage,
@@ -142,6 +143,18 @@ describe('normalizeCitation', () => {
 
   it('leaves "Không số" (genuinely no citation number) untouched', () => {
     expect(normalizeCitation('Không số')).toBe('Không số');
+  });
+});
+
+describe('isConsolidatedDocumentType', () => {
+  it('detects "Văn bản hợp nhất" regardless of case and padding', () => {
+    expect(isConsolidatedDocumentType('Văn bản hợp nhất')).toBe(true);
+    expect(isConsolidatedDocumentType('  VĂN BẢN HỢP NHẤT ')).toBe(true);
+  });
+
+  it('does not match ordinary document types', () => {
+    expect(isConsolidatedDocumentType('Thông tư')).toBe(false);
+    expect(isConsolidatedDocumentType('Luật')).toBe(false);
   });
 });
 

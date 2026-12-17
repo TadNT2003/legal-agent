@@ -266,6 +266,17 @@ export function normalizeCitation(raw: string): string {
   return value || raw.trim();
 }
 
+/**
+ * vbpl.vn's "Văn bản hợp nhất" (consolidated text, citation suffix "VBHN")
+ * pages carry no Ngày ban hành, Ngày có hiệu lực, Ngày hết hiệu lực or Tình
+ * trạng hiệu lực — confirmed live — so there is no validity signal to index.
+ * Their content already lives in the underlying documents, so the ingestion
+ * pipeline skips them (see LawIndexService).
+ */
+export function isConsolidatedDocumentType(documentType: string): boolean {
+  return documentType.trim().toLowerCase() === 'văn bản hợp nhất';
+}
+
 export function parseAttributes(
   raw: RawAttributeEntry[],
 ): ParsedVbplAttributes {

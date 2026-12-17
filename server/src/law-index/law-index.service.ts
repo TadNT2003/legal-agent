@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { VbplClientService } from './crawl/vbpl-client.service';
 import { VbplSitemapService } from './crawl/vbpl-sitemap.service';
-import { parseVbplPage, parseVbplSearchPage } from './crawl/vbpl.parser';
+import {
+  isConsolidatedDocumentType,
+  parseVbplPage,
+  parseVbplSearchPage,
+} from './crawl/vbpl.parser';
 import type {
   VbplSearchFilters,
   VbplSearchResult,
@@ -79,6 +83,20 @@ export class LawIndexService {
       };
     }
 
+    // Văn bản hợp nhất has no ban hành/hiệu lực data on vbpl.vn, so there is
+    // nothing to validate or index — skip it instead of failing the document.
+    if (isConsolidatedDocumentType(parsed.attributes.documentType)) {
+      this.logger.log(
+        `Skipping ${url} — "Văn bản hợp nhất" has no validity data (see parser note)`,
+      );
+      return {
+        documentId: null,
+        changed: false,
+        skippedReason: 'consolidated-document',
+        healedReferences: 0,
+      };
+    }
+
     const { documentId, changed } = await this.repo.upsertDocument(parsed);
     await this.repo.upsertRelations(documentId, parsed);
     try {
@@ -119,6 +137,14 @@ export class LawIndexService {
       );
       return {
         message: `Document at URL has scope "${parsed.scope}", not trung-uong. Only trung-uong documents are indexed.`,
+        citationId: parsed.attributes.citation,
+        url,
+      };
+    }
+
+    if (isConsolidatedDocumentType(parsed.attributes.documentType)) {
+      return {
+        message: `"Văn bản hợp nhất" documents are not indexed (no validity data on vbpl.vn).`,
         citationId: parsed.attributes.citation,
         url,
       };
