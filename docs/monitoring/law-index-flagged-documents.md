@@ -603,7 +603,7 @@ Regression tests: `citation-equivalence.spec.ts`; `document.repository.integrati
 
 |                         |                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | 🟡 Fixed in code 2026-12-15, **not yet applied to the test stack** (the stored trees are still the old ones)                                          |
+| **Status**        | ✅ Fixed in code 2026-12-15, applied to the test stack 2026-12-17                                          |
 | **Found**         | 2026-12-15, comparing Điều counts of the 84 documents `full` in both the 12/12 reload and the 2026-12-14 congbao re-run (`docs/report/2026-12-15-congbao-200-rerun-comparison.md` §5) |
 | **Docs affected** | 30 of the 172 congbao `full` documents on the test stack get a different tree under the fix (first estimate: 13, counting the Điều shape only)       |
 | **DB impact**     | Wrong `document_node` trees: the Điều after the break sit as text inside one `phu_luc` node (e.g. 102/2020/NĐ-CP 7 Điều stored of 30, 42/2026/NĐ-CP 16 of 53, 221/2026/NĐ-CP 45 of 86). Stage C ran on those trees |
@@ -649,7 +649,7 @@ Changed documents: 51/2014/QH13, 54/2017/NĐ-CP, 18/2015/NĐ-CP, 03/2022/NĐ-CP,
 
 Regression tests: `legal-text-normalizer.spec.ts`, which uses real line pairs from the corpus for "isInlineUnitReference — wrapped references in enumerated lists (§36)", "endsMidSentence (§36)" and "joinWrappedReferences — enumerated lists (§36)". `document-node.parser.spec.ts`, under "parseDocumentBody — wrapped references in enumerated lists (§36)" (Điều list, Chương, Phụ lục) and "detectStructureAnomalies (§36)".
 
-**To apply:** run `POST /sync/nodes/rebuild` on the 30 documents. The fix sits in the parse-time path, so a rebuild from the stored `fullText` is enough. The rebuild re-runs Stage C. Re-running congbao normalization with `POST /sync/text/renormalize` isn't needed.
+**Applied** 2026-12-17 with §38 and §39, see the end of §39. Re-running congbao normalization with `POST /sync/text/renormalize` was not needed: the fix sits in the parse-time path.
 
 ### 37. A congbao document printed across several Công báo issues is stored truncated: only the first issue's PDF is read
 
@@ -681,7 +681,7 @@ Next step: look at one live document page (51/2014/QH13) before choosing a fix. 
 
 |                         |                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | 🟡 Fixed in code 2026-12-17, **not yet applied to the test stack** (the stored trees are still the old ones)                                          |
+| **Status**        | ✅ Fixed in code and applied to the test stack 2026-12-17                                          |
 | **Found**         | 2026-12-15, by the LLM text-preprocessing sandbox (`sandbox/llm-text-preprocess/REPORT.md`)                                                          |
 | **Docs affected** | 5 of the 175 full-text documents on the test stack, all congbao PDF: 03/2022/NĐ-CP (18 fake Khoản), 99/2020/NĐ-CP (14), 38/2024/NĐ-CP (4), 42/2026/NĐ-CP (1), 62/2025/NĐ-CP (1) |
 | **DB impact**     | 38 fake `khoan` nodes. The Điểm after each one hang under it instead of under the real Khoản, and the amount loses its first digits ("000.000 đồng …") |
@@ -694,7 +694,7 @@ Next step: look at one live document page (51/2014/QH13) before choosing a fix. 
 
 |                         |                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**        | 🟡 Fixed in code 2026-12-17, **not yet applied to the test stack**                                                                                    |
+| **Status**        | ✅ Fixed in code and applied to the test stack 2026-12-17                                                                                    |
 | **Found**         | 2026-12-15, by the same sandbox                                                                                                                       |
 | **Docs affected** | 6 of the 175: 01/2022/UBTVQH15 (4 Khoản), 119/2013/NĐ-CP, 18/2015/NĐ-CP, 258/2025/NĐ-CP, 29/2021/NĐ-CP, 302/2025/NĐ-CP (1 each)                    |
 | **DB impact**     | 9 missing `khoan` nodes. Their text sits on the Điều or on the previous Khoản, and their Điểm hang under the wrong Khoản or are missing              |
@@ -713,7 +713,20 @@ Dropping the tab check altogether was not an option: 260 of the 270 tabbed Kho�
 
 Regression tests: `document-node.parser.spec.ts`, "parseDocumentBody — amounts and tabs at a Khoản-shaped line start (§38, §39)".
 
-**To apply:** `POST /sync/nodes/rebuild` on the 11 documents named in the two tables. It re-runs Stage C. Seven of them (03/2022, 18/2015, 258/2025, 38/2024, 42/2026, 62/2025, 99/2020) are also on §36's list of 30, so one pass over 34 documents applies all three fixes.
+**Applied to the test stack 2026-12-17** (§36, §38 and §39 in one pass): `POST /sync/nodes/rebuild` on the 34 documents whose nodes change (§36's 30, plus 01/2022/UBTVQH15, 119/2013/NĐ-CP, 29/2021/NĐ-CP and 302/2025/NĐ-CP). Stage C ran on `SDS-AI/softdream`, the model behind the rest of the corpus; the server's configured model is the local qwen, so it was overridden for this run only.
+
+| | Before | After |
+| --- | --- | --- |
+| Rebuilt documents: Điều / Khoản / Điểm | 897 / 3,331 / 3,597 | 1,292 / 4,718 / 5,447 |
+| Rebuilt documents: Phụ lục | 119 | 89 |
+| Rebuilt documents: references | 879 | 1,295 |
+| Corpus: nodes | 30,740 | 34,401 |
+| Corpus: references (resolved / dangling with a citation / title-only) | 4,027 (823 / 1,374 / 1,830) | 4,443 (935 / 1,478 / 2,030) |
+
+- 34/34 `synced`; every stored tree now matches the current parser's, and no other document changed. 173 of 175 documents number their Điều exactly 1…N. 42/2026/NĐ-CP and 211/2025/QH15 are still flagged, for the reasons given in §36.
+- The D1 heal afterwards found nothing to link (1,478 scanned).
+- 6 references from other documents into these 34 lost their `target_node_id` (`ON DELETE SET NULL`) and keep their document link. They wait for Stage D2.
+- 3 more documents (01/2012/UBTVQH13, 14/2022/NĐ-CP, 79/2023/NĐ-CP) get the same nodes with slightly different line joins in the text, and were left alone.
 
 ---
 
