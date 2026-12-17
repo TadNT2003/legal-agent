@@ -49,30 +49,37 @@ export const extractionMethodEnum = pgEnum('extraction_method', [
   'llm',
 ]);
 
-export const documentReference = pgTable('document_reference', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  sourceDocumentId: uuid('source_document_id').references(() => document.id),
-  targetDocumentId: uuid('target_document_id').references(() => document.id),
-  // Re-added now that document_node exists (was previously omitted per this
-  // file's own comment — "re-add once that table exists"). Schema-only:
-  // no logic populates these yet. Citation-to-specific-node resolution
-  // (parsing "khoản 2 Điều 5 của ..." out of relation raw text down to an
-  // exact document_node row, not just the whole document) is a separate,
-  // larger feature than the document_node tree itself — see the law-index
-  // plan's document_node follow-up section.
-  sourceNodeId: uuid('source_node_id').references(() => documentNode.id),
-  targetNodeId: uuid('target_node_id').references(() => documentNode.id),
-  referenceType: referenceTypeEnum('reference_type').notNull(),
-  changeType: changeTypeEnum('change_type'),
-  rawCitationText: text('raw_citation_text').notNull(),
-  extractionMethod: extractionMethodEnum('extraction_method')
-    .notNull()
-    .default('deterministic'),
-  confidence: real('confidence'),
-  createdAt: timestamp('created_at', { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const documentReference = pgTable(
+  'document_reference',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sourceDocumentId: uuid('source_document_id').references(() => document.id),
+    targetDocumentId: uuid('target_document_id').references(() => document.id),
+    // Re-added now that document_node exists (was previously omitted per this
+    // file's own comment — "re-add once that table exists"). Schema-only:
+    // no logic populates these yet. Citation-to-specific-node resolution
+    // (parsing "khoản 2 Điều 5 của ..." out of relation raw text down to an
+    // exact document_node row, not just the whole document) is a separate,
+    // larger feature than the document_node tree itself — see the law-index
+    // plan's document_node follow-up section.
+    sourceNodeId: uuid('source_node_id').references(() => documentNode.id),
+    targetNodeId: uuid('target_node_id').references(() => documentNode.id),
+    referenceType: referenceTypeEnum('reference_type').notNull(),
+    changeType: changeTypeEnum('change_type'),
+    rawCitationText: text('raw_citation_text').notNull(),
+    extractionMethod: extractionMethodEnum('extraction_method')
+      .notNull()
+      .default('deterministic'),
+    confidence: real('confidence'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index('document_reference_source_doc_idx').on(t.sourceDocumentId),
+    index('document_reference_target_doc_idx').on(t.targetDocumentId),
+  ],
+);
 
 // Performance indexes for the scraper's hot paths.
 // pgIndex + .where() is the Drizzle equivalent of a Postgres partial index —
@@ -81,10 +88,8 @@ export const documentReference = pgTable('document_reference', {
 // (non-unique) indexes on the same columns are safe and dramatically speed up
 // the per-document heal, insertReferenceIfNotExists dedup selects, and
 // upsertRelations lookups.
-export const refSourceDocIdx = index('document_reference_source_doc_idx')
-  .on(documentReference.sourceDocumentId);
-export const refTargetDocIdx = index('document_reference_target_doc_idx')
-  .on(documentReference.targetDocumentId);
+// (Declared in the pgTable callback above — a standalone index().on(col)
+// outside the table definition crashes drizzle at import time.)
 
 // Deliberately no DB-level unique index for dedup here. A pair of partial
 // unique indexes (source/target/type/changeType WHERE target IS NULL, and
