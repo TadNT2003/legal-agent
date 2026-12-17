@@ -70,6 +70,34 @@ const RELATION_LABEL_MAP: Record<
     thisDocIsSource: true,
   },
 
+  // "Tác động hiệu lực" / "quy định về việc hết hiệu lực" — a newer family of
+  // categories vbpl.vn shows for documents that affect (or are affected in)
+  // another document's validity. Observed on live pages: the "bị tác động"
+  // card sits on the NEWER document and lists the older ones it affects (this
+  // doc = source); the "quy định về việc hết hiệu lực" card sits on the OLDER
+  // document and lists the newer ones that ended it (this doc = target).
+  // "một phần" -> amends; "toàn bộ" -> repeals.
+  'Văn bản bị tác động hiệu lực một phần': {
+    referenceType: 'amends',
+    changeType: null,
+    thisDocIsSource: true,
+  },
+  'Văn bản bị tác động hiệu lực toàn bộ': {
+    referenceType: 'repeals',
+    changeType: null,
+    thisDocIsSource: true,
+  },
+  'Văn bản quy định về việc hết hiệu lực một phần': {
+    referenceType: 'amends',
+    changeType: null,
+    thisDocIsSource: false,
+  },
+  'Văn bản quy định về việc hết hiệu lực toàn bộ': {
+    referenceType: 'repeals',
+    changeType: null,
+    thisDocIsSource: false,
+  },
+
   'Văn bản được đính chính': {
     referenceType: 'corrects',
     changeType: null,
@@ -295,7 +323,7 @@ export function parseRelations(raw: RawRelationSection[]): {
     const mapping = RELATION_LABEL_MAP[label];
     if (mapping === undefined) {
       throw new Error(
-        `Unrecognized vbpl.vn relation category "${label}" — the RELATION_LABEL_MAP in vbpl.parser.ts needs a new entry (or this is a genuinely new relation type vbpl.vn added).`,
+        `Unrecognized vbpl.vn relation category "${label}" (${realEntries.length} entries, e.g. ${JSON.stringify(realEntries.slice(0, 3).map((e) => e.slice(0, 120)))}) — the RELATION_LABEL_MAP in vbpl.parser.ts needs a new entry (or this is a genuinely new relation type vbpl.vn added).`,
       );
     }
     if (mapping === null) continue; // e.g. "Văn bản liên quan cùng nội dung" — intentionally not persisted

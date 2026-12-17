@@ -179,6 +179,33 @@ describe('parseRelations', () => {
     });
   });
 
+  it.each([
+    ['Văn bản bị tác động hiệu lực một phần (3)', 'amends', true],
+    ['Văn bản bị tác động hiệu lực toàn bộ (1)', 'repeals', true],
+    ['Văn bản quy định về việc hết hiệu lực một phần (1)', 'amends', false],
+    ['Văn bản quy định về việc hết hiệu lực toàn bộ (1)', 'repeals', false],
+  ])(
+    'maps the validity-effect category "%s" to %s (thisDocIsSource=%s)',
+    (categoryLabel, referenceType, thisDocIsSource) => {
+      const raw: RawRelationSection[] = [
+        {
+          categoryLabel,
+          entries: ['Luật Trưng mua, trưng dụng tài sản số 15/2008/QH12'],
+        },
+      ];
+      const { relations } = parseRelations(raw);
+      expect(relations).toEqual([
+        {
+          referenceType,
+          changeType: null,
+          thisDocIsSource,
+          otherDocRawText: 'Luật Trưng mua, trưng dụng tài sản số 15/2008/QH12',
+          otherDocCitation: '15/2008/QH12',
+        },
+      ]);
+    },
+  );
+
   it('skips categories whose only entry is the "--" empty-state placeholder', () => {
     const raw: RawRelationSection[] = [
       { categoryLabel: 'Văn bản bãi bỏ (0)', entries: ['--'] },
