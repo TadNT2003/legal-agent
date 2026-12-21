@@ -1,6 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
-import Fuse from 'fuse.js';
 import {
   and,
   asc,
@@ -24,7 +23,6 @@ import type {
   VbplSearchResult,
 } from '../crawl/vbpl-document.interface';
 import { extractVbplInternalId, parseVbplDate } from '../crawl/vbpl.parser';
-import { foldDiacritics } from '../utils/text-normalize.util';
 import {
   citationVariants,
   pickEquivalentCitationRow,
@@ -33,6 +31,11 @@ import { DRIZZLE, type DrizzleDb } from './db.module';
 import { document, issuingBody, documentReference } from './schema';
 import { documentNode } from './schema/document-node.schema';
 import { sanitizeOrdinalForLtree } from './document-node.repository';
+import {
+  parseReferenceTitle,
+  pickTitleMatch,
+  titleKeyword,
+} from './title-match';
 
 /**
  * Stage D audit buckets (docs/plan/stage-d-implementation-plan.md), defined
@@ -71,11 +74,6 @@ export interface DanglingReferenceListItem {
   confidence: number | null;
   createdAt: Date;
 }
-
-/** Same threshold as utils/document-matcher.ts's own findByTitleFuzzy — kept
- * in sync deliberately, not re-derived, since both apply Fuse.js over a
- * foldDiacritics-normalized title with the same "closest match" intent. */
-const TITLE_MATCH_THRESHOLD = 0.4;
 
 /** `eq()` never matches NULL — use this for columns (like changeType) that are legitimately nullable. */
 function nullSafeEq(column: AnyPgColumn, value: string | null) {
@@ -251,54 +249,36 @@ export class DocumentRepository {
   }
 
   /**
-   * Fuzzy title match — Stage C's fallback resolution when a candidate has
-   * no targetCitation, only a bare targetTitle
-   * (docs/plan/reference-extraction-plan.vi.md §3). `document-matcher.ts`
-   * (workflow-A's own fuzzy matcher) can't be reused directly — it's typed
-   * against `ManifestEntry` and assumes the whole candidate set is already
-   * loaded in memory, which doesn't scale to every `document.title` in
-   * Postgres. Same threshold (0.4) and foldDiacritics/Fuse.js combination as
-   * that file, applied over a small ILIKE-narrowed candidate set instead of
-   * a fully in-memory list.
+   * Stage C's fallback resolution when a candidate has no targetCitation,
+   * only a bare targetTitle (docs/plan/reference-extraction-plan.vi.md §3).
+   * Strict on purpose (`title-match.ts`, flagged-documents §40): the type and
+   * the name must equal a stored document's, and the year too when the title
+   * gives one; a self-reference ("Nghị định này"), a name no stored title
+   * equals, or several editions with no year to choose between all return
+   * null, leaving the reference dangling for Stage D rather than linked to
+   * the nearest-looking document.
    *
-   * The ILIKE pre-filter matches the query's own significant words (≥4
-   * chars, up to 5) against the RAW (accented) `title` column — folding
-   * diacritics before this step would break ILIKE, since the stored column
-   * keeps its real accents; folding only happens afterward, symmetrically
-   * on both sides, for the in-memory Fuse.js ranking pass. Known v1
-   * limitation (§3): a query title sharing no ≥4-char word with the real
-   * stored title (different phrasing/word order) returns no candidates at
-   * all, even where Fuse.js would have found a good match given the full
-   * set — upgrading to pg_trgm/GIN is the documented next step if this
-   * proves too lossy; not built at this stage.
+   * The ILIKE pre-filter uses the name's longest word against the raw
+   * (accented) `title` column; type, name and year are then compared in
+   * memory on folded text.
    */
   async findDocumentIdByTitle(title: string): Promise<string | null> {
-    const keywords = title
-      .trim()
-      .split(/\s+/)
-      .filter((word) => word.length >= 4)
-      .slice(0, 5);
-    if (keywords.length === 0) return null;
+    const parsed = parseReferenceTitle(title);
+    if (parsed.kind !== 'named') return null;
+    const keyword = titleKeyword(title, parsed.name);
+    if (!keyword) return null;
 
     const candidates = await this.db
-      .select({ id: document.id, title: document.title })
+      .select({
+        id: document.id,
+        title: document.title,
+        documentType: document.documentType,
+        enactedDate: document.enactedDate,
+      })
       .from(document)
-      .where(or(...keywords.map((word) => ilike(document.title, `%${word}%`))))
-      .limit(100);
-    if (candidates.length === 0) return null;
-
-    const normalizedQuery = foldDiacritics(title).toLowerCase();
-    const indexed = candidates.map((c) => ({
-      id: c.id,
-      normalizedTitle: foldDiacritics(c.title).toLowerCase(),
-    }));
-    const fuse = new Fuse(indexed, {
-      keys: ['normalizedTitle'],
-      includeScore: true,
-      threshold: TITLE_MATCH_THRESHOLD,
-    });
-    const [best] = fuse.search(normalizedQuery);
-    return best ? best.item.id : null;
+      .where(ilike(document.title, `%${keyword}%`))
+      .limit(500);
+    return pickTitleMatch(parsed, candidates);
   }
 
   /**

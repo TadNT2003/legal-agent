@@ -727,6 +727,37 @@ Regression tests: `document-node.parser.spec.ts`, "parseDocumentBody — amounts
 - The D1 heal afterwards found nothing to link (1,478 scanned).
 - 6 references from other documents into these 34 lost their `target_node_id` (`ON DELETE SET NULL`) and keep their document link. They wait for Stage D2.
 - 3 more documents (01/2012/UBTVQH13, 14/2022/NĐ-CP, 79/2023/NĐ-CP) get the same nodes with slightly different line joins in the text, and were left alone.
+- The "resolved" count overstates the links: 876 of the 935 were made by title and most of those are wrong (§40).
+
+### 40. A reference named only by title linked to the nearest-looking stored document, even when the real one isn't in the corpus
+
+|                         |                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**        | ✅ Fixed in code 2026-12-21; the test stack is being reset and re-crawled with the fix                                                            |
+| **Found**         | 2026-12-17, while measuring Stage D's backlog                                                                                                         |
+| **Docs affected** | Stage C output across the corpus: 48 source documents link into 23/2019/NĐ-CP alone                                                                  |
+| **DB impact**     | Of the test stack's 935 references with a `target_document_id`, 59 were linked by citation and 876 by title. A sample of the title links was almost entirely wrong. At least 316 were self-references ("Điều 23 Nghị định này") linked to another document. 35 of the 38 node-level links came through the same path |
+
+**Root cause.** When Stage C's LLM gives a `targetTitle` but no `targetCitation`, `resolveCandidateTarget` calls `DocumentRepository.findDocumentIdByTitle`. That method ILIKE-filtered on the title's first words, ranked up to 100 unordered hits with Fuse.js at threshold 0.4, and returned the best one. The method always picked the closest stored title. It never checked that the type, the name or the year matched, and it had no guard for a self-reference. In a corpus missing most cited documents, the closest title was almost always a different document:
+
+| Raw citation text (excerpt) | Linked to |
+| --- | --- |
+| "… Luật Đầu tư công …" | 49/2005/QH11 Luật Các công cụ chuyển nhượng |
+| "… Luật Đầu tư, Luật PPP, Luật giá, Luật Đê điều …" (177 rows) | 44/2005/QH11 Luật Du lịch |
+| "Điều X Nghị định này" (many source documents) | 23/2019/NĐ-CP về hoạt động triển lãm |
+| "Luật Giao dịch điện tử" (the 2005 law) | 20/2023/QH15, the 2023 law |
+
+A wrong link is worse than a dangling one. Retrieval and the agent follow it as fact, and Stage D never looks at it again.
+
+**Fix.** `title-match.ts` (pure) replaces the fuzzy match:
+- `parseReferenceTitle` splits a title into document type, name and an optional year ("Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015" → `luat`, "to chuc chinh phu", 2015). It reports a self-reference ("… này", "… nêu trên") separately. A title with no known type is unmatchable.
+- `storedTitleName` reduces a stored title to the same form, dropping congbao's "Luật số 20/2023/QH15 luật …" prefix.
+- `pickTitleMatch` links only when exactly one candidate has the same type (Luật and Bộ luật count as one), the same name and, when the title gives a year, the same `enacted_date` year. Several editions with no year to choose between are ambiguous and stay null. A name that only contains the stored name doesn't match either, so "Luật Quốc tịch Việt Nam" no longer reaches the law amending it.
+- `ReferenceExtractionService.persistCandidate` no longer stores a candidate whose only target is a self-reference. The prompt already asks for references to other documents only.
+
+Regression tests: `title-match.spec.ts`; `document.repository.integration.spec.ts`, "findDocumentIdByTitle"; `reference-extraction.service.spec.ts`, "drops a self-reference".
+
+**Not applied in place.** The existing rows don't keep the LLM's `targetTitle`, so they can't be re-resolved. The test stack is being reset and re-crawled instead (2026-12-21).
 
 ---
 

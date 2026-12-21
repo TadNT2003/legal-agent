@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import { DocumentNodeRepository } from '../persistence/document-node.repository';
 import { DocumentRepository } from '../persistence/document.repository';
+import { parseReferenceTitle } from '../persistence/title-match';
 import { referenceExtractionConfig } from './reference-extraction.config';
 import { dedupeCandidates } from './reference-extraction.parser';
 import {
@@ -178,6 +179,21 @@ export class ReferenceExtractionService {
       this.logger.warn(
         `can_cu candidate has a non-null targetNodeLocator (node ${unit.nodeId}) — a "Căn cứ" reference should never target a specific node of its target document; likely hallucination: ${JSON.stringify(candidate.targetNodeLocator)}`,
       );
+    }
+
+    // §40: "Điều 10 Nghị định này" names the document being read. The prompt
+    // already asks for references to other documents only; one that slips
+    // through has no target to find and used to be linked to whichever
+    // stored title looked closest, so it isn't stored at all.
+    if (
+      !candidate.targetCitation &&
+      candidate.targetTitle &&
+      parseReferenceTitle(candidate.targetTitle).kind === 'self'
+    ) {
+      this.logger.debug(
+        `Skipping a self-reference from ${unit.nodeType} node ${unit.nodeId}: ${candidate.targetTitle}`,
+      );
+      return false;
     }
 
     const sourceNodeId = unit.resolveSourceNodeId(candidate.sourceLocator);

@@ -792,38 +792,72 @@ describe('DocumentRepository (SQLite integration)', () => {
   });
 
   describe('findDocumentIdByTitle', () => {
+    // sqlite's LIKE only folds ASCII case, so these fixtures keep the
+    // keyword's case the same on both sides; Postgres ILIKE folds Vietnamese.
     beforeEach(() => {
       sqlite.exec(
         `INSERT INTO issuing_body (id, name, authority_rank, scope) VALUES ('ib-1', 'Quốc hội', 2, 'national')`,
       );
       sqlite.exec(
-        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version) VALUES ('doc-1', '01/2025/QH15', 'Luật Ban hành văn bản quy phạm pháp luật', 'Luật', 'ib-1', '2025-01-01', 'v1')`,
+        `INSERT INTO document (id, citation_id, title, document_type, issuing_body_id, enacted_date, content_version) VALUES
+          ('doc-1', '64/2020/QH14', 'Luật số 64/2020/QH14 luật Đầu tư theo phương thức đối tác công tư.', 'Luật', 'ib-1', '2020-06-18', 'v1'),
+          ('doc-2', '76/2015/QH13', 'Luật số 76/2015/QH13 luật Tổ chức Chính phủ.', 'Luật', 'ib-1', '2015-06-19', 'v1'),
+          ('doc-3', '63/2025/QH15', 'Luật số 63/2025/QH15 luật Tổ chức Chính phủ.', 'Luật', 'ib-1', '2025-02-18', 'v1'),
+          ('doc-4', '79/2025/QH15', 'Luật số 79/2025/QH15 luật sửa đổi, bổ sung một số điều của Luật Quốc tịch Việt Nam.', 'Luật', 'ib-1', '2025-06-24', 'v1'),
+          ('doc-5', '23/2019/NĐ-CP', 'Nghị định số 23/2019/NĐ-CP về hoạt động triển lãm.', 'Nghị định', 'ib-1', '2019-02-26', 'v1')`,
       );
     });
 
-    it('resolves an id via fuzzy match on a title that only differs slightly from the stored one', async () => {
+    it('resolves a name equal to a stored title, ignoring the "Luật số …" prefix and case', async () => {
       const result = await repo.findDocumentIdByTitle(
-        'Luật ban hành văn bản quy phạm pháp luật',
+        'Luật Đầu tư theo phương thức đối tác công tư',
       );
       expect(result).toBe('doc-1');
     });
 
-    it('returns null when the query shares no ≥4-char word with any stored title (documented v1 limitation)', async () => {
-      const result = await repo.findDocumentIdByTitle('Bộ luật Dân sự');
-      expect(result).toBeNull();
+    it('uses the year to pick one of several editions', async () => {
+      expect(
+        await repo.findDocumentIdByTitle(
+          'Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015',
+        ),
+      ).toBe('doc-2');
+      expect(
+        await repo.findDocumentIdByTitle('Luật Tổ chức Chính phủ năm 2025'),
+      ).toBe('doc-3');
     });
 
-    it('returns null when every word in the query is under the 4-char keyword threshold', async () => {
-      const result = await repo.findDocumentIdByTitle('Luật cũ mới');
-      expect(result).toBeNull();
+    it('returns null for several editions and no year to choose between them', async () => {
+      expect(
+        await repo.findDocumentIdByTitle('Luật Tổ chức Chính phủ'),
+      ).toBeNull();
     });
 
-    it('returns null when no document exists at all', async () => {
-      sqlite.exec('DELETE FROM document');
-      const result = await repo.findDocumentIdByTitle(
-        'Luật Ban hành văn bản quy phạm pháp luật',
-      );
-      expect(result).toBeNull();
+    it('returns null when the year names an edition not in the corpus', async () => {
+      expect(
+        await repo.findDocumentIdByTitle(
+          'Luật Tổ chức Chính phủ ngày 25 tháng 12 năm 2001',
+        ),
+      ).toBeNull();
+    });
+
+    it('does not resolve a Luật to the law amending it (§40)', async () => {
+      expect(
+        await repo.findDocumentIdByTitle('Luật Quốc tịch Việt Nam'),
+      ).toBeNull();
+    });
+
+    it('does not resolve a document missing from the corpus to the nearest-looking one (§40)', async () => {
+      expect(await repo.findDocumentIdByTitle('Luật Đầu tư công')).toBeNull();
+      expect(await repo.findDocumentIdByTitle('Nghị định này')).toBeNull();
+    });
+
+    it('requires the document type to match', async () => {
+      expect(
+        await repo.findDocumentIdByTitle('Nghị định về hoạt động triển lãm'),
+      ).toBe('doc-5');
+      expect(
+        await repo.findDocumentIdByTitle('Thông tư về hoạt động triển lãm'),
+      ).toBeNull();
     });
   });
 

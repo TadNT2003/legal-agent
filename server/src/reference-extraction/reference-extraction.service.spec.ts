@@ -155,6 +155,32 @@ describe('ReferenceExtractionService.extractAndPersist', () => {
     );
   });
 
+  it('drops a self-reference ("Nghị định này") without resolving or storing it (§40)', async () => {
+    const mocks = buildMocks();
+    mocks.nodeRepo.findAllNodes.mockResolvedValue([
+      row({ id: 'dieu-1', nodeType: 'dieu' }),
+    ]);
+    mocks.llmExtractor.extractCandidates.mockResolvedValue([
+      candidate({ targetCitation: null, targetTitle: 'Nghị định này' }),
+      candidate({
+        targetCitation: null,
+        targetTitle: 'Luật Thi hành án dân sự',
+      }),
+    ]);
+    mocks.docRepo.findDocumentIdByTitle.mockResolvedValue(null);
+    mocks.docRepo.insertLlmReference.mockResolvedValue(true);
+    const service = buildService(mocks);
+
+    const result = await service.extractAndPersist('doc-1', '01/2025/QH15');
+
+    expect(mocks.docRepo.findDocumentIdByTitle).toHaveBeenCalledTimes(1);
+    expect(mocks.docRepo.findDocumentIdByTitle).toHaveBeenCalledWith(
+      'Luật Thi hành án dân sự',
+    );
+    expect(mocks.docRepo.insertLlmReference).toHaveBeenCalledTimes(1);
+    expect(result.referencesInserted).toBe(1);
+  });
+
   it('resolves neither citation nor title when both are null — targetDocumentId stays null, findNodeIdByLocator never called', async () => {
     const mocks = buildMocks();
     mocks.nodeRepo.findAllNodes.mockResolvedValue([
